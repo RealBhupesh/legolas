@@ -22,9 +22,9 @@ export function evaluateExtraction(
 ): { facts: CompanyFact[]; financial: FinancialFact[] } {
   const facts: CompanyFact[] = ex.facts.map((f) => {
     const pageId = localToPageId.get(f.page_id) ?? f.page_id;
-    const v = verifyAboutFact({ page_id: pageId, quote: f.quote }, pages, company);
     const ownership: OwnershipType | null =
       f.field === "ownership" && f.ownership_type !== "not_applicable" ? f.ownership_type : null;
+    const v = verifyAboutFact({ page_id: pageId, quote: f.quote, field: f.field, value: f.value, ownership_type: ownership }, pages, company);
     return {
       id: newId(),
       company_id: company.id,

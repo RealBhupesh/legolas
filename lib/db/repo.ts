@@ -263,6 +263,10 @@ export async function loadEvidence(db: Db, runId: string, companyId: string) {
   };
 }
 
+export async function updateFactVerification(db: Db, factId: string, status: string, reason: string | null) {
+  await db.query(`UPDATE facts SET verification_status=$2, verification_reason=$3 WHERE id=$1`, [factId, status, reason]);
+}
+
 export async function getBenchmark(db: Db, industryKey: string): Promise<MarginBenchmark | null> {
   const r = await db.query<MarginBenchmark>(`SELECT * FROM margin_benchmarks WHERE industry_key=$1`, [industryKey]);
   return r.rows[0] ?? null;

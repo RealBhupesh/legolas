@@ -2,6 +2,8 @@ import { quoteSupportsValue } from "./money";
 import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany } from "./text";
 import type {
   CompanyIdentity,
+  FactField,
+  OwnershipType,
   Metric,
   Page,
   SourceType,
@@ -156,12 +158,52 @@ export function verifyFinancialFact(
 
 /** About facts (services, address, ownership...): page, format, quote and company checks. */
 export function verifyAboutFact(
-  fact: BaseFactInput,
+  fact: BaseFactInput & { field?: FactField; value?: string; ownership_type?: OwnershipType | null },
   pages: Map<string, Page>,
   company: CompanyIdentity,
 ): VerifyResult {
   const base = baseChecks(fact, pages);
   if ("result" in base) return base.result;
+  if (fact.field && !aboutValueSupported(fact.field, fact.value ?? "", fact.ownership_type ?? null, fact.quote)) {
+    return fail("value_mismatch");
+  }
   if (!companyCheck(fact.quote, base.sentence, base.page, company)) return fail("entity_mismatch");
   return PASS;
+}
+
+const OWNERSHIP_WORDS: Record<OwnershipType, RegExp | null> = {
+  independent: /\b(family[- ]owned|family[- ]run|family[- ]operated|family business|founder|owner[- ]operated|locally owned|independently owned|independent|privately owned|owned and operated|third[- ]generation|second[- ]generation)\b/,
+  pe_backed: /\b(private equity|portfolio company|backed by|partnered with|investment from|capital partners|equity partners|recapitali[sz]ation|platform)\b/,
+  vc_backed: /\b(venture|series [a-e]|seed round|vc[- ]backed|raised)\b/,
+  subsidiary: /\b(subsidiary|a division of|division of|acquired|acquires|acquisition|part of|owned by)\b/,
+  public: /\b(nyse|nasdaq|publicly traded|public company|ticker|tsx|lse)\b/,
+  employee_owned: /\b(employee[- ]owned|esop|employee ownership)\b/,
+  unknown: null,
+};
+
+/**
+ * The value the model reports must come from its own quote, so a real but unrelated quote
+ * cannot carry an invented phone, address or ownership type.
+ */
+export function aboutValueSupported(field: FactField, value: string, ownership: OwnershipType | null, quote: string): boolean {
+  const q = normalizeForMatch(quote);
+  if (field === "phone") {
+    const digits = value.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+    return digits.length >= 7 && quote.replace(/\D/g, "").includes(digits);
+  }
+  if (field === "hq_address" || field === "operating_location") {
+    const tokens = normalizeForMatch(value)
+      .replace(/[^a-z0-9 ]+/g, " ")
+      .split(" ")
+      .filter((t) => t.length >= 2 && !["st", "street", "ave", "avenue", "rd", "road", "suite", "ste", "and", "the", "of"].includes(t));
+    if (tokens.length === 0) return false;
+    const hay = ` ${q.replace(/[^a-z0-9 ]+/g, " ")} `;
+    const present = tokens.filter((t) => hay.includes(` ${t} `)).length;
+    return present / tokens.length >= 0.6;
+  }
+  if (field === "ownership") {
+    if (!ownership || ownership === "unknown") return true;
+    return OWNERSHIP_WORDS[ownership]?.test(q) ?? false;
+  }
+  return true; // description and service: scoring reads only the quote
 }

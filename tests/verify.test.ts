@@ -160,3 +160,25 @@ describe("quote matching on extracted text", () => {
     expect(verifyAboutFact({ page_id: "pr", quote: "Image 2: Acme Heating & Air 866-963-7996" }, pagesMap(p), ACME).reason).toBe("quote_not_found");
   });
 });
+
+describe("about-fact values must come from their quote", () => {
+  const p = page({
+    id: "pv",
+    text: "In 1921 George moved the business from Oakland to San Francisco. Call (415) 522-0966. Visit us at 3281 Mission Street, San Francisco, CA 94110. We are a family-owned company.",
+  });
+  const pages = pagesMap(p);
+  it("rejects an address whose quote is about something else", () => {
+    const r = verifyAboutFact({ page_id: "pv", quote: "In 1921 George moved the business from Oakland to San Francisco", field: "hq_address", value: "3281 Mission Street" }, pages, ACME);
+    expect(r.reason).toBe("value_mismatch");
+  });
+  it("accepts an address that is in its quote", () => {
+    const r = verifyAboutFact({ page_id: "pv", quote: "3281 Mission Street, San Francisco, CA 94110", field: "hq_address", value: "3281 Mission St, San Francisco, CA 94110" }, pages, ACME);
+    expect(r.status).toBe("source_states");
+  });
+  it("checks phone digits and ownership words", () => {
+    expect(verifyAboutFact({ page_id: "pv", quote: "Call (415) 522-0966", field: "phone", value: "415-522-0966" }, pages, ACME).status).toBe("source_states");
+    expect(verifyAboutFact({ page_id: "pv", quote: "Call (415) 522-0966", field: "phone", value: "415-999-0000" }, pages, ACME).reason).toBe("value_mismatch");
+    expect(verifyAboutFact({ page_id: "pv", quote: "We are a family-owned company", field: "ownership", value: "family-owned", ownership_type: "independent" }, pages, ACME).status).toBe("source_states");
+    expect(verifyAboutFact({ page_id: "pv", quote: "We are a family-owned company", field: "ownership", value: "PE", ownership_type: "pe_backed" }, pages, ACME).reason).toBe("value_mismatch");
+  });
+});

@@ -71,7 +71,10 @@ export function describeCriteria(c: Criteria): string {
 // ---------------------------------------------------------------- discovery
 
 const QUERIES_SYSTEM = `You write web search queries that find the websites of privately held operating companies matching an acquisition thesis.
-Write 2 to 4 short queries that would surface the companies' own websites (not news about the industry, not "top 10" lists). Vary the wording: service names, the region or a large city in it, and words like "family-owned" or "since".`;
+Write exactly 4 short queries (4 to 9 words each) that would surface the companies' own websites, not industry news, rankings or "top 10" lists.
+- Never put money, revenue, EBITDA or size words in a query; company websites don't state them.
+- Use only places inside the thesis geography. For a whole country, use different large metro areas across it, one per query. For a region or state, use its large cities.
+- Vary the service words (for example "heating and air conditioning", "HVAC contractor", "furnace repair") and add words owner-run firms use, such as "family-owned" or "since".`;
 
 const CANDIDATES_SYSTEM = `You pick candidate acquisition targets out of web search results.
 ${UNTRUSTED_RULE}
@@ -154,6 +157,9 @@ async function fetchWithFallback(ctx: CallContext, url: string): Promise<Fetched
   return direct;
 }
 
+/** Profiles here are about people or are login-walled; they rarely hold company figures. */
+const SOCIAL_DOMAINS = new Set(["linkedin.com", "facebook.com", "instagram.com", "x.com", "twitter.com", "youtube.com", "tiktok.com", "pinterest.com", "reddit.com", "nextdoor.com"]);
+
 /**
  * Does a search result name this company? Full names often carry a descriptive tail
  * ("Service Experts Heating & Air Conditioning") that headlines drop, so the site's domain
@@ -209,7 +215,9 @@ export async function gatherCompany(
     maxResults: BOUNDS.companyResultsPerSearch,
   });
   const pick = search.results.find(
-    (r) => !fetched.has(r.url.replace(/[#?].*$/, "").replace(/\/$/, "").toLowerCase()) && resultNamesCompany(`${r.title} ${r.snippet}`, company.name, ownDomain),
+    (r) =>
+      !SOCIAL_DOMAINS.has(registrableDomain(r.url) ?? "") &&
+      !fetched.has(r.url.replace(/[#?].*$/, "").replace(/\/$/, "").toLowerCase()) && resultNamesCompany(`${r.title} ${r.snippet}`, company.name, ownDomain),
   );
   if (pick) await add(pick.url);
   return { searches: [search], pages };
@@ -220,7 +228,8 @@ export async function gatherCompany(
 const EXTRACT_SYSTEM = `You extract facts about one company from web pages, for code that will check every quote against the page text.
 ${UNTRUSTED_RULE}
 Rules:
-- Every fact cites the page_id it came from and a quote copied character-for-character from that page (5 to 40 words). Never paraphrase, never fix typos, never join text from two places.
+- Every fact cites the page_id it came from and a quote copied character-for-character from that page (up to 40 words). Never paraphrase, never fix typos, never join text from two places, and never write a sentence that summarizes the page: if you cannot point to the exact run of characters, leave the fact out.
+- Pages often list services as menu items or bullet lines ("Commercial HVAC", "Boiler Repair"). Quote each such item exactly as it appears, one service fact per item. A short quote of 2 to 5 words is fine when the page item is that short.
 - Only extract what a page states. If a page states nothing for a field, leave it out.
 - facts: description (what the company does), service (one per distinct service line), hq_address (full street address of headquarters), operating_location (other locations or service areas), phone, ownership (independent/family/founder-owned, PE-backed, VC-backed, subsidiary of another company, public, employee-owned). Set ownership_type only for ownership facts, else not_applicable.
 - financial_facts: only revenue, EBITDA, SDE (seller's discretionary earnings, owner earnings, or "cash flow" on a business-for-sale listing) or net income figures. Never convert one metric into another and never estimate. value_low/value_high in base units (equal for a single figure). period_type: annual for a stated year, ttm for trailing twelve months, run_rate, quarterly, or unspecified. fiscal_year and as_of_date only if the quote or its sentence states them, else ''. entity_name_in_source is the business the page attributes the figure to, exactly as written.

@@ -69,6 +69,7 @@ const NON_IDENTITY_DOMAINS = new Set([
   "sunbeltnetwork.com",
   "transworld.com",
   "murphybusiness.com",
+  "tavily.com",
 ]);
 
 export const BROKER_DOMAINS = new Set([
@@ -103,10 +104,12 @@ export const THIRD_PARTY_DATA_DOMAINS = new Set([
   "bizapedia.com",
   "craft.co",
   "kona-equity.com",
+  "konaequity.com",
   "leadiq.com",
   "signalhire.com",
   "datanyze.com",
   "macrotrends.net",
+  "tavily.com",
 ]);
 
 export function isNonIdentityUrl(url: string): boolean {

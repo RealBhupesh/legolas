@@ -237,7 +237,7 @@ export function scoreCompany(input: ScoreInput): ScoreResult {
   let industryLink: string | null = null;
   const main = [c.industry_key, ...c.industry_keywords, ...c.synonyms].filter(Boolean);
   for (const f of industryFacts) {
-    const hit = keywordMatch(`${f.quote} ${f.value}`, main);
+    const hit = keywordMatch(f.quote, main);
     if (hit) {
       industryPoints = WEIGHTS.industry.match;
       industryReason = `Industry ${industryPoints} of ${WEIGHTS.industry.max}: own site says "${f.quote.slice(0, 120)}" (matches "${hit}").`;
@@ -247,7 +247,7 @@ export function scoreCompany(input: ScoreInput): ScoreResult {
   }
   if (industryPoints === 0) {
     for (const f of industryFacts) {
-      const hit = keywordMatch(`${f.quote} ${f.value}`, c.adjacent_keywords);
+      const hit = keywordMatch(f.quote, c.adjacent_keywords);
       if (hit) {
         industryPoints = WEIGHTS.industry.adjacent;
         industryReason = `Industry ${industryPoints} of ${WEIGHTS.industry.max}: own site matches only the adjacent keyword "${hit}".`;
@@ -266,7 +266,7 @@ export function scoreCompany(input: ScoreInput): ScoreResult {
   const hq = verifiedFacts(facts, "hq_address");
   const ops = verifiedFacts(facts, "operating_location");
   for (const f of hq) {
-    const st = stateFromText(f.value) ?? stateFromText(f.quote);
+    const st = stateFromText(f.quote);
     const ok = inTargetGeo(st, c);
     if (ok) {
       locPoints = WEIGHTS.location.hq;
@@ -282,7 +282,7 @@ export function scoreCompany(input: ScoreInput): ScoreResult {
   }
   if (locPoints === 0) {
     for (const f of ops) {
-      const st = stateFromText(f.value) ?? stateFromText(f.quote);
+      const st = stateFromText(f.quote);
       if (inTargetGeo(st, c)) {
         locPoints = WEIGHTS.location.operating;
         locReason = `Location ${locPoints} of ${WEIGHTS.location.max}: verified operating location in ${st}; HQ ${hqOutside ? "elsewhere" : "unknown"}.`;

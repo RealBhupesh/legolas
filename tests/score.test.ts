@@ -86,7 +86,7 @@ describe("scoreCompany", () => {
     const c = criteria({ geography: { description: "Texas", country: "US", states: ["TX"] }, geography_required: true });
     const outside = scoreCompany({
       company: ACME,
-      facts: [fact({ field: "hq_address", value: "1 Main St, Dayton, OH 45402" })],
+      facts: [fact({ field: "hq_address", value: "1 Main St, Dayton, OH 45402", quote: "1 Main St, Dayton, OH 45402" })],
       financial: [],
       pages,
       criteria: c,

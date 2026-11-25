@@ -9,7 +9,7 @@ import { normalizeStateCode } from "./geo";
 import { DeadlineError, LimitError } from "./limits";
 import { scoreCompany } from "./score";
 import { normalizeName } from "./text";
-import { isSupportedContentType } from "./verify";
+import { isSupportedContentType, verifyAboutFact } from "./verify";
 import type { Criteria, Page } from "./types";
 import type { Db } from "./db";
 import { newId } from "./db";
@@ -200,6 +200,16 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
     if (d.mergedInto.has(c.company_id)) continue;
     await repo.deleteEstimates(db, runId, c.company_id);
     const ev = await repo.loadEvidence(db, runId, c.company_id);
+    // Re-verify about-facts against the stored text, so rule changes apply to earlier batches.
+    const identity = { id: c.company_id, display_name: c.display_name, aliases: c.aliases ?? [], primary_domain: c.primary_domain };
+    for (const f of ev.facts) {
+      const v = verifyAboutFact({ page_id: f.page_id, quote: f.quote, field: f.field, value: f.value, ownership_type: f.ownership_type }, ev.pages, identity);
+      if (v.status !== f.verification_status || v.reason !== f.verification_reason) {
+        await repo.updateFactVerification(db, f.id, v.status, v.reason);
+        f.verification_status = v.status;
+        f.verification_reason = v.reason;
+      }
+    }
     const financial = [...ev.financial];
     const est = estimateEbitda(financial, criteria, benchmark, () => newId("f_"));
     if (est) {

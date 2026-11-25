@@ -89,12 +89,14 @@ describe("prompt injection", () => {
     expect(attacked.score.total).toBeLessThan(100);
   });
 
-  it("labels and groups come from code: an injected ownership quote is only 'this page states X'", () => {
+  it("labels and groups come from code: an injected ownership quote earns nothing", () => {
     const attacked = run(injectedPage, obeyed);
-    // The quote is on the page, so it verifies as "source states" — but it can only ever move
-    // the 10-point ownership part, never the group or the size part.
+    // The quote is on the page, but it holds no ownership words, so "independent" is not
+    // supported by it and the ownership part stays at the unknown setting.
     const own = attacked.facts.find((f) => f.field === "ownership")!;
-    expect(own.verification_status).toBe("source_states");
+    expect(own.verification_status).toBe("unverified");
+    expect(own.verification_reason).toBe("value_mismatch");
+    expect(attacked.score.parts.find((p) => p.key === "ownership")!.points).toBe(5);
     expect(attacked.score.group).toBe("needs_checking");
   });
 });
