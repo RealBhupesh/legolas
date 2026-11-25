@@ -47,6 +47,12 @@ export async function extractJson<S extends z.ZodType>(
   } catch (e) {
     // Groq returns 400 when generated JSON fails the schema; that is a failed extraction.
     if (e instanceof Groq.BadRequestError) throw new ExtractionError(`${stage}: ${e.message.slice(0, 300)}`, "schema");
+    if (e instanceof Groq.APIError && e.status === 413) {
+      throw new ExtractionError(
+        `${stage}: prompt is larger than the Groq key's tokens-per-minute limit. Set GROQ_TPM_LIMIT to your tier's limit (free tier: 8000).`,
+        "too_large",
+      );
+    }
     throw e;
   }
   const choice = res.choices[0];

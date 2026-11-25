@@ -118,7 +118,10 @@ export async function callModel(
         await ctx.usage.record(zeroUsage(ctx, stage, String(params.model), "timeout"));
         throw new DeadlineError(`Stopped: ${stage} call timed out`);
       }
-      const backoff = RUNTIME.retryBackoffMs[attempt];
+      // Honour Groq's retry-after on 429 (per-minute token windows can need ~10-60 s).
+      const retryAfter = e instanceof Groq.RateLimitError ? Number(e.headers?.get("retry-after")) * 1000 : NaN;
+      const base = RUNTIME.retryBackoffMs[attempt];
+      const backoff = base === undefined ? undefined : Number.isFinite(retryAfter) && retryAfter > base ? Math.min(retryAfter + 250, 65_000) : base;
       if (retryable(e) && backoff !== undefined && ctx.deadline - Date.now() > backoff + 5_000) {
         const status = e instanceof Groq.APIError ? e.status : "conn";
         ctx.log?.(`${stage}: retry ${attempt + 1} after ${status}`);

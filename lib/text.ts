@@ -7,6 +7,8 @@ export function normalizeForMatch(s: string): string {
     .replace(/[‐‑‒–—―−﹘﹣－]/g, "-")
     .replace(/[  -​  　]/g, " ")
     .replace(/[‌‍﻿]/g, "")
+    // Markdown-style emphasis from text extractors ("75+_Locations_", "**Since 1996**") is formatting.
+    .replace(/[_*]+/g, " ")
     .toLowerCase()
     .replace(/\s+/g, " ")
     .trim();

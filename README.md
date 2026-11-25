@@ -12,6 +12,7 @@ cp .env.example .env.local   # then fill in the values
 | Variable | What it is |
 | --- | --- |
 | `GROQ_API_KEY` | Groq key (console.groq.com/keys). Runs OpenAI's open-weight models `openai/gpt-oss-120b` (fact extraction) and `openai/gpt-oss-20b` (thesis, search queries, candidate list). |
+| `GROQ_TPM_LIMIT` | Your Groq key's tokens-per-minute limit (default 8000, the free tier). Each prompt is cut to fit it, and below 30,000 companies are processed one at a time. A higher tier lets the model read more of each page. |
 | `TAVILY_API_KEY` | Tavily key (app.tavily.com) for web search, plus extract as a fallback when a site blocks our fetcher. Free tier: 1,000 credits a month. |
 | `APP_PASSWORD` | Password for the login screen. |
 | `SESSION_SECRET` | 32+ random characters used to sign session cookies. |
@@ -72,7 +73,7 @@ INSERT INTO margin_benchmarks VALUES ('hvac', 0.08, 0.12, 'https://…', '2025-0
 
 - PDFs are stored but not read; their figures show as "Can't read format".
 - The fetcher does not run JavaScript, so some sites return little text even after the Tavily fallback. Those companies are flagged "thin evidence".
-- Groq's free tier allows about 8,000 tokens per minute on gpt-oss models. One company's extraction is roughly 10,000 to 15,000 tokens, so use a Developer-tier key (or lower `extractPageChars` in `lib/config.ts`).
+- On Groq's free tier (8,000 tokens per minute) the model sees roughly 12,000 characters of page text per company, split across its pages, and batches run one company at a time with waits for the rate limit. A Developer-tier key with `GROQ_TPM_LIMIT` raised lets it read up to 12,000 characters per page and run 3 companies at once.
 - The address check runs before each request, but Node's fetch resolves DNS again, so a hostile DNS server could still swap addresses between the two (DNS rebinding). Run it on a host with no sensitive internal services.
 - robots.txt is not consulted.
 - Many private companies publish no financials, so Needs checking is often the largest group. That is an honest result.

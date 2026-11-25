@@ -95,3 +95,15 @@ describe("tavilySearch", () => {
     expect(f).not.toHaveBeenCalled();
   });
 });
+
+describe("resultNamesCompany", () => {
+  it("matches a headline that drops the descriptive tail via the domain label", async () => {
+    const { resultNamesCompany } = await import("@/lib/ai/stages");
+    const name = "Service Experts Heating & Air Conditioning";
+    expect(resultNamesCompany("Lennox International Acquires Service Experts, Inc.", name, "serviceexperts.com")).toBe(true);
+    expect(resultNamesCompany("Service Experts Heating & Air Conditioning revenue", name, null)).toBe(true);
+    expect(resultNamesCompany("Top 10 HVAC companies in Texas", name, "serviceexperts.com")).toBe(false);
+    // Short, generic labels are not used.
+    expect(resultNamesCompany("ABC news", "ABC Heating Company", "abc.com")).toBe(false);
+  });
+});

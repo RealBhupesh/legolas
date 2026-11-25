@@ -149,3 +149,14 @@ describe("verifyAboutFact", () => {
     expect(verifyAboutFact({ page_id: "p2", quote: "its owner said" }, pages, ACME).reason).toBe("entity_mismatch");
   });
 });
+
+describe("quote matching on extracted text", () => {
+  it("ignores markdown emphasis markers left by text extractors", () => {
+    const p = page({ id: "pm", text: "75+_Locations_ With locations nationwide, expert service is never far away." });
+    expect(verifyAboutFact({ page_id: "pm", quote: "75+ Locations With locations nationwide" }, pagesMap(p), ACME).status).toBe("source_states");
+  });
+  it("still rejects a reordered quote", () => {
+    const p = page({ id: "pr", text: "Call 866-963-7996 today. Image 2: Acme Heating & Air" });
+    expect(verifyAboutFact({ page_id: "pr", quote: "Image 2: Acme Heating & Air 866-963-7996" }, pagesMap(p), ACME).reason).toBe("quote_not_found");
+  });
+});

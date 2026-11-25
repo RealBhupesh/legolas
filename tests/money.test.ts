@@ -53,3 +53,12 @@ describe("parseMoney", () => {
     expect(r.group).not.toBe("confirmed");
   });
 });
+
+describe("parseMoney on scraped text", () => {
+  it('reads "$745Mper year" (space lost in extraction) as $745M USD', () => {
+    expect(parseMoney("estimated annual revenue is currently $745Mper year.")[0]).toMatchObject({ low: 745e6, high: 745e6, currency: "USD" });
+  });
+  it("still ignores lowercase words after a bare number", () => {
+    expect(parseMoney("open 7days a week, 24hours")).toEqual([]);
+  });
+});

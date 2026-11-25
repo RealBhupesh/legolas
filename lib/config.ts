@@ -44,6 +44,21 @@ export const BOUNDS = {
   extractPageChars: 12_000,
 };
 
+/**
+ * Groq tokens-per-minute limit for the key's tier (free tier: 8,000 on gpt-oss). Every prompt
+ * is sized to fit inside it, and companies run one at a time when it is low.
+ */
+export function groqTpm(): number {
+  const v = Number(process.env.GROQ_TPM_LIMIT);
+  return Number.isFinite(v) && v > 0 ? v : 8_000;
+}
+
+/** Characters of untrusted web text one call may carry, leaving room for the prompt. */
+export function inputCharBudget(promptChars: number): number {
+  const tokens = Math.floor(groqTpm() * 0.55); // headroom: TPM also counts output tokens
+  return Math.max(2_000, Math.floor(tokens * 3.2) - promptChars);
+}
+
 /** Worst-case input tokens per call, used only for the pre-call limit check. */
 export const WORST_CASE_INPUT_TOKENS = {
   parse: 2_000,
@@ -53,7 +68,9 @@ export const RUNTIME = {
   requestDeadlineMs: 240_000,
   minTimeToStartCompanyMs: 90_000,
   batchSize: 3,
-  concurrency: 3,
+  get concurrency() {
+    return groqTpm() < 30_000 ? 1 : 3;
+  },
   retryBackoffMs: [2_000, 6_000],
   batchLeaseMs: 300_000,
 };

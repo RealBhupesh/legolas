@@ -1,4 +1,4 @@
-import { BOUNDS, LIGHT_MODEL, MODEL } from "../config";
+import { BOUNDS, inputCharBudget, LIGHT_MODEL, MODEL } from "../config";
 import { identityDomain, isNonIdentityUrl, registrableDomain } from "../domains";
 import { normalizeStateCode, statesForRegion } from "../geo";
 import { normalizeForMatch, textNamesCompany } from "../text";
@@ -117,7 +117,7 @@ export async function discover(ctx: CallContext, thesis: string, criteria: Crite
     schema: CandidatesSchema,
     schemaName: "candidates",
     system: CANDIDATES_SYSTEM,
-    user: `Thesis: ${thesis}\n${describeCriteria(criteria)}\nUp to 12 candidates.\n\n<untrusted_search_results>\n${listing.slice(0, 40_000)}\n</untrusted_search_results>`,
+    user: `Thesis: ${thesis}\n${describeCriteria(criteria)}\nUp to 12 candidates.\n\n<untrusted_search_results>\n${listing.slice(0, inputCharBudget(CANDIDATES_SYSTEM.length + 600))}\n</untrusted_search_results>`,
     maxTokens: BOUNDS.discoveryExtract.max_tokens,
     timeoutMs: BOUNDS.discoveryExtract.timeoutMs,
   });
@@ -154,6 +154,18 @@ async function fetchWithFallback(ctx: CallContext, url: string): Promise<Fetched
   return direct;
 }
 
+/**
+ * Does a search result name this company? Full names often carry a descriptive tail
+ * ("Service Experts Heating & Air Conditioning") that headlines drop, so the site's domain
+ * label ("serviceexperts") also counts when it is distinctive enough.
+ */
+export function resultNamesCompany(text: string, name: string, domain: string | null): boolean {
+  if (textNamesCompany(normalizeForMatch(text), [name])) return true;
+  const label = domain?.split(".")[0]?.replace(/[^a-z0-9]/g, "") ?? "";
+  if (label.length < 6) return false;
+  return normalizeForMatch(text).replace(/[^a-z0-9]/g, "").includes(label);
+}
+
 export async function gatherCompany(
   ctx: CallContext,
   company: { name: string; website_url: string; lead_url: string; city: string; state: string },
@@ -176,6 +188,18 @@ export async function gatherCompany(
     if (home?.html) {
       const about = aboutLinks(home.html, home.url)[0];
       if (about) await add(about);
+    } else if (home && !home.error && pages.length < BOUNDS.companyPageFetches) {
+      // The homepage came through Tavily extract (no HTML, so no links). Try the usual
+      // about-page paths; failed extractions are not billed.
+      const origin = new URL(home.url).origin;
+      const guesses = ["/about-us", "/about", "/company", "/who-we-are"].map((p) => origin + p).filter((u) => !fetched.has(u.toLowerCase()));
+      const hit = (await tavilyExtract(ctx, "company:extract_page", guesses)).find((r) => r.text && r.text.length >= THIN_CHARS);
+      if (hit?.text) {
+        fetched.add(hit.url.toLowerCase());
+        const p: FetchedPage = { ...home, url: hit.url, requested_url: hit.url, text: hit.text, html: "", title: "", source_date: null, via: "tavily_extract", retrieved_at: new Date().toISOString() };
+        pages.push(p);
+        ctx.log?.(`fetched: ${p.url} (text/plain, ${p.text.length} chars, via Tavily extract)`);
+      }
     }
   } else if (company.lead_url && !isNonIdentityUrl(company.lead_url)) {
     await add(company.lead_url);
@@ -184,9 +208,8 @@ export async function gatherCompany(
   const search = await tavilySearch(ctx, "company:search", `"${company.name}" revenue OR EBITDA OR acquired`, {
     maxResults: BOUNDS.companyResultsPerSearch,
   });
-  const names = [company.name];
   const pick = search.results.find(
-    (r) => !fetched.has(r.url.replace(/[#?].*$/, "").replace(/\/$/, "").toLowerCase()) && textNamesCompany(normalizeForMatch(`${r.title} ${r.snippet}`), names),
+    (r) => !fetched.has(r.url.replace(/[#?].*$/, "").replace(/\/$/, "").toLowerCase()) && resultNamesCompany(`${r.title} ${r.snippet}`, company.name, ownDomain),
   );
   if (pick) await add(pick.url);
   return { searches: [search], pages };
@@ -208,10 +231,13 @@ export async function extractFacts(
   company: { name: string; website_url: string },
   pages: Array<{ localId: string; url: string; text: string; supported: boolean }>,
 ): Promise<FactsExtraction> {
+  // Split the per-call text budget (sized to the Groq TPM limit) across the readable pages.
+  const readable = pages.filter((p) => p.supported).length || 1;
+  const perPage = Math.min(BOUNDS.extractPageChars, Math.floor(inputCharBudget(EXTRACT_SYSTEM.length + 800) / readable));
   const body = pages
     .map((p) =>
       p.supported
-        ? `<untrusted_page id="${p.localId}" url="${escapeAttr(p.url)}">\n${p.text.slice(0, BOUNDS.extractPageChars)}\n</untrusted_page>`
+        ? `<untrusted_page id="${p.localId}" url="${escapeAttr(p.url)}">\n${p.text.slice(0, perPage)}\n</untrusted_page>`
         : `<untrusted_page id="${p.localId}" url="${escapeAttr(p.url)}" format="unsupported">(text not available)</untrusted_page>`,
     )
     .join("\n\n");

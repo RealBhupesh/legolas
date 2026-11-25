@@ -62,7 +62,11 @@ function toNumber(s: string): number {
 
 export function parseMoney(text: string): MoneyFigure[] {
   const out: MoneyFigure[] = [];
-  const normalized = text.replace(/[–—−]/g, "-").replace(/ /g, " ");
+  const normalized = text
+    .replace(/[\u2013\u2014\u2212]/g, "-")
+    .replace(/\u00A0/g, " ")
+    // Scraped text often loses the space after a scale letter: "$745Mper year" -> "$745M per year".
+    .replace(/(\d)([KMB])(?=[a-z])/g, "$1$2 ");
   for (const m of normalized.matchAll(FIGURE_RE)) {
     const [whole, cur1, n1, u1, cur2, n2, u2] = m;
     const currency = currencyFrom(cur1) ?? currencyFrom(cur2);
