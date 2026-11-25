@@ -1,0 +1,130 @@
+/** Normalize text for quote matching: case, whitespace, curly quotes, dashes. */
+export function normalizeForMatch(s: string): string {
+  return s
+    .normalize("NFKC")
+    .replace(/[‘’‚‛′`´]/g, "'")
+    .replace(/[“”„‟″«»]/g, '"')
+    .replace(/[‐‑‒–—―−﹘﹣－]/g, "-")
+    .replace(/[  -​  　]/g, " ")
+    .replace(/[‌‍﻿]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Find the quote in the page text and return the sentence (or ~sentence) around it,
+ * both normalized. Returns null when the quote is not present.
+ */
+export function locateQuote(pageText: string, quote: string): { sentence: string } | null {
+  const text = normalizeForMatch(pageText);
+  const q = normalizeForMatch(quote);
+  if (q.length < 4) return null;
+  const idx = text.indexOf(q);
+  if (idx < 0) return null;
+  const end = idx + q.length;
+  const windowChars = 300;
+  const before = text.slice(Math.max(0, idx - windowChars), idx);
+  const after = text.slice(end, end + windowChars);
+  // Sentence boundary: terminal punctuation followed by a space (so "$12.5" is not split).
+  // Last sentence stop that is not an abbreviation like "Inc." or "St.".
+  let lastStop = -1;
+  for (const m of before.matchAll(/(?<!\b(?:inc|co|corp|ltd|llc|st|mr|mrs|ms|dr|jr|sr|no|vs|u\.s))[.!?] /g)) {
+    lastStop = m.index ?? lastStop;
+  }
+  const startPart = lastStop >= 0 ? before.slice(lastStop + 2) : before;
+  const stopMatch = after.match(/[.!?](\s|$)/);
+  const endPart = stopMatch && stopMatch.index !== undefined ? after.slice(0, stopMatch.index + 1) : after;
+  return { sentence: `${startPart}${q}${endPart}` };
+}
+
+const LEGAL_SUFFIXES = new Set([
+  "inc",
+  "incorporated",
+  "llc",
+  "l l c",
+  "ltd",
+  "limited",
+  "co",
+  "corp",
+  "corporation",
+  "company",
+  "lp",
+  "llp",
+  "pllc",
+  "pc",
+  "plc",
+  "the",
+]);
+
+/** Normalize a company name for identity comparison. */
+export function normalizeName(name: string): string {
+  const base = normalizeForMatch(name)
+    .replace(/&/g, " and ")
+    .replace(/\bl\.l\.c\.?/g, "llc")
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const tokens = base.split(" ").filter((t) => t && !LEGAL_SUFFIXES.has(t));
+  return tokens.join(" ");
+}
+
+/** Does the (normalized) text name this company or one of its aliases? */
+export function textNamesCompany(normalizedText: string, names: string[]): boolean {
+  const hay = ` ${normalizedText.replace(/&/g, " and ").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ")} `;
+  for (const n of names) {
+    const core = normalizeName(n);
+    if (core.length < 3) continue;
+    if (hay.includes(` ${core} `)) return true;
+  }
+  return false;
+}
+
+/** Levenshtein distance. */
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/** Token-sort similarity on normalized names, 0..100. */
+export function nameSimilarity(a: string, b: string): number {
+  const sa = normalizeName(a).split(" ").sort().join(" ");
+  const sb = normalizeName(b).split(" ").sort().join(" ");
+  if (!sa || !sb) return 0;
+  const d = levenshtein(sa, sb);
+  return Math.round((1 - d / Math.max(sa.length, sb.length)) * 100);
+}
+
+export function normalizePhone(p: string): string | null {
+  const digits = p.replace(/\D/g, "");
+  const d = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  return d.length >= 10 ? d : null;
+}
+
+export function normalizeAddress(a: string): { street: string; zip: string } | null {
+  const n = normalizeForMatch(a);
+  const zip = n.match(/\b(\d{5})(?:-\d{4})?\b/);
+  const street = n.match(/^\s*(\d+[a-z]?\s+[a-z0-9 .'-]+?)(?:,|\s+(?:suite|ste|unit|#)\b|$)/);
+  if (!zip || !street) return null;
+  const s = street[1]
+    .replace(/\bstreet\b/g, "st")
+    .replace(/\bavenue\b/g, "ave")
+    .replace(/\broad\b/g, "rd")
+    .replace(/\bboulevard\b/g, "blvd")
+    .replace(/\bdrive\b/g, "dr")
+    .replace(/\bhighway\b/g, "hwy")
+    .replace(/[.']/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return { street: s, zip: zip[1] };
+}

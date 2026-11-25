@@ -1,0 +1,9 @@
+node_modules
+.next
+.data
+.env
+.env.local
+spike-output.json
+try-run-output.json
+next-env.d.ts
+*.tsbuildinfo
