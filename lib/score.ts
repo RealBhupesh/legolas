@@ -78,7 +78,8 @@ function scoreSize(financial: FinancialFact[], c: Criteria): SizeOutcome {
   const verified = financial.filter((f) => f.verification_status === "source_states");
   const matching = verified.filter((f) => f.metric === c.size_metric && f.currency === c.currency);
 
-  for (const f of verified) {
+  // Flags describe the figures that can count for this thesis, not every figure on file.
+  for (const f of matching) {
     if (f.stale) flags.push("stale");
     if (f.undated) flags.push("undated");
     if (f.conflict) flags.push("conflict");

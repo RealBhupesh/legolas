@@ -1,0 +1,291 @@
+import { ExtractionError, type CallContext } from "./ai/client";
+import { discover, extractFacts, gatherCompany, sanitizePageText } from "./ai/stages";
+import { LIMITS, RUNTIME } from "./config";
+import { dedupeCompanies, type DedupeCompany } from "./dedupe";
+import { identityDomain, registrableDomain } from "./domains";
+import { evaluateExtraction } from "./evaluate";
+import { estimateEbitda } from "./financial";
+import { normalizeStateCode } from "./geo";
+import { DeadlineError, LimitError } from "./limits";
+import { scoreCompany } from "./score";
+import { normalizeName } from "./text";
+import { isSupportedContentType } from "./verify";
+import type { Criteria, Page } from "./types";
+import type { Db } from "./db";
+import { newId } from "./db";
+import * as repo from "./db/repo";
+import type { CapturedFetch, CapturedSearch } from "./ai/calls";
+
+/**
+ * Request 1 (startRun): discovery. Request 2+ (continueRun): gather, extract, verify and score
+ * the next 3 companies. Each request does one bounded batch under one deadline and leaves a
+ * cursor (the pending run_companies rows) for the next Continue.
+ */
+
+export interface BatchOutcome {
+  status: repo.RunStatus;
+  stopReason: string | null;
+  processed: number;
+  failed: number;
+  pending: number;
+}
+
+function ctxFor(db: Db, runId: string, deadline: number, logLines: string[]): CallContext {
+  return { runId, deadline, usage: repo.usageStore(db), log: (l) => logLines.push(l) };
+}
+
+function logSearches(lines: string[], searches: CapturedSearch[], fetches: CapturedFetch[]) {
+  for (const s of searches) lines.push(`searched: "${s.query}" -> ${s.error ? `error ${s.error}` : `${s.results.length} results`}`);
+  for (const f of fetches) lines.push(`fetched: ${f.url} ${f.error ? `(error ${f.error})` : `(${f.content_type}, ${f.text.length} chars)`}`);
+}
+
+function stopFromError(e: unknown): { status: repo.RunStatus; reason: string } | null {
+  if (e instanceof LimitError) return { status: "limited", reason: e.message };
+  if (e instanceof DeadlineError) return { status: "partial", reason: e.message };
+  return null;
+}
+
+export async function startRun(db: Db, sessionId: string, thesis: string, criteria: Criteria): Promise<{ runId: string; outcome: BatchOutcome }> {
+  const runId = await repo.createRun(db, sessionId, thesis, criteria);
+  const outcome = await discoverMore(db, runId);
+  return { runId, outcome };
+}
+
+/** Discovery round: find candidates, dedupe on identity, enqueue up to the run cap. */
+export async function discoverMore(db: Db, runId: string): Promise<BatchOutcome> {
+  const run = await repo.getRun(db, runId);
+  if (!run) throw new Error("run not found");
+  const deadline = Date.now() + RUNTIME.requestDeadlineMs;
+  const lines: string[] = [];
+  const ctx = ctxFor(db, runId, deadline, lines);
+  try {
+    const existing = await db.query<{ display_name: string }>(
+      `SELECT c.display_name FROM run_companies rc JOIN companies c ON c.id=rc.company_id WHERE rc.run_id=$1`,
+      [runId],
+    );
+    const d = await discover(ctx, run.thesis_text, run.criteria, existing.rows.map((r) => r.display_name));
+    logSearches(lines, d.searches, d.fetches);
+    // Discovery fetches are stored as pages too (no company yet), so every lead stays traceable.
+    for (const f of d.fetches) await repo.savePage(db, runId, null, pageFromFetch(f, new Map()));
+
+    let count = await repo.runCompanyCount(db, runId);
+    const seen = new Set<string>();
+    let added = 0;
+    for (const c of d.candidates) {
+      if (count >= LIMITS.runCompanies) {
+        lines.push(`run company cap (${LIMITS.runCompanies}) reached; ${d.candidates.length - added} candidates not queued`);
+        break;
+      }
+      const url = c.website_url ? (c.website_url.startsWith("http") ? c.website_url : `https://${c.website_url}`) : "";
+      const domain = identityDomain(url);
+      const nameNorm = normalizeName(c.name);
+      const key = `${domain ?? ""}|${nameNorm}`;
+      if (!nameNorm || seen.has(key)) continue;
+      seen.add(key);
+      const companyId = await repo.upsertCompany(db, {
+        display_name: c.name,
+        name_norm: nameNorm,
+        primary_domain: domain,
+        website_url: domain ? url : "",
+        hq_city: c.city,
+        hq_state: normalizeStateCode(c.state),
+      });
+      await repo.addRunCompany(db, runId, companyId, count, { ...c, website_url: url });
+      count++;
+      added++;
+      lines.push(`candidate: ${c.name}${domain ? ` (${domain})` : " (no website identity)"}${c.confirmed ? "" : " [unconfirmed until fetched]"}`);
+    }
+    const pending = await repo.pendingCount(db, runId);
+    const cursor = { ...run.cursor, discover_rounds: (run.cursor.discover_rounds ?? 0) + 1 };
+    if (pending === 0 && count === 0) {
+      lines.push("no candidate companies found for this thesis");
+      await repo.setRunStatus(db, runId, "complete", "No candidates found. Try Continue for another search round or change the thesis.", cursor);
+      return { status: "complete", stopReason: "no candidates found", processed: 0, failed: 0, pending: 0 };
+    }
+    await repo.setRunStatus(db, runId, "running", null, cursor);
+    return { status: "running", stopReason: null, processed: 0, failed: 0, pending };
+  } catch (e) {
+    const stop = stopFromError(e) ?? { status: "failed" as const, reason: `Discovery failed: ${(e as Error).message}` };
+    await repo.setRunStatus(db, runId, stop.status, stop.reason);
+    lines.push(stop.reason);
+    return { status: stop.status, stopReason: stop.reason, processed: 0, failed: 0, pending: await repo.pendingCount(db, runId) };
+  } finally {
+    await repo.appendLog(db, runId, lines);
+  }
+}
+
+function pageFromFetch(f: CapturedFetch, sourceDates: Map<string, string | null>): Page {
+  const supported = !f.error && isSupportedContentType(f.content_type);
+  const text = supported ? sanitizePageText(f.text) : "";
+  return {
+    id: newId("p_"),
+    url: f.url,
+    registrable_domain: registrableDomain(f.url),
+    content_type: f.content_type || "unknown",
+    text,
+    text_status: f.error ? "error" : !supported ? "unsupported_format" : text.trim() ? "ok" : "empty",
+    retrieved_at: new Date(f.retrieved_at).toISOString(),
+    source_date: sourceDates.get(f.url) ?? null,
+  };
+}
+
+/** Parse "page_age" strings like "March 3, 2024" or "2024-03-03" into YYYY-MM-DD. */
+function toDate(s: string | null): string | null {
+  if (!s) return null;
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+async function processCompany(db: Db, runId: string, criteria: Criteria, p: repo.PendingCompany, ctx: CallContext, lines: string[]) {
+  const company = { id: p.company_id, display_name: p.display_name, aliases: p.aliases ?? [], primary_domain: p.primary_domain };
+  const g = await gatherCompany(ctx, {
+    name: p.display_name,
+    website_url: p.candidate.website_url,
+    lead_url: p.candidate.lead_url,
+    city: p.candidate.city,
+    state: p.candidate.state,
+  });
+  logSearches(lines, g.searches, g.fetches);
+  const sourceDates = new Map<string, string | null>();
+  for (const s of g.searches) for (const r of s.results) sourceDates.set(r.url, toDate(r.page_age));
+
+  const pages = new Map<string, Page>();
+  const local = new Map<string, string>();
+  const forModel: Array<{ localId: string; url: string; text: string; supported: boolean }> = [];
+  let i = 0;
+  for (const f of g.fetches) {
+    const page = pageFromFetch(f, sourceDates);
+    await repo.savePage(db, runId, p.company_id, page);
+    if (page.text_status === "error" || page.text_status === "empty") continue;
+    const localId = `p${++i}`;
+    local.set(localId, page.id);
+    pages.set(page.id, page);
+    forModel.push({ localId, url: page.url, text: page.text, supported: page.text_status === "ok" });
+  }
+
+  if (forModel.every((m) => !m.supported)) {
+    lines.push(`${p.display_name}: no readable pages fetched (thin evidence)`);
+  } else {
+    const ex = await extractFacts(ctx, { name: p.display_name, website_url: p.candidate.website_url }, forModel);
+    const hqState = normalizeStateCode(ex.hq_state) ?? normalizeStateCode(p.candidate.state);
+    const aliases = [...new Set([ex.entity_name, ...ex.aliases].filter((a) => a && normalizeName(a) !== normalizeName(p.display_name)))];
+    company.aliases = aliases;
+    await repo.updateCompanyProfile(db, p.company_id, { aliases, hq_city: ex.hq_city, hq_state: hqState });
+    const { facts, financial } = evaluateExtraction(ex, pages, local, company, hqState, () => newId("f_"), new Date());
+    await repo.saveFacts(db, runId, facts, financial);
+    const passed = facts.filter((f) => f.verification_status === "source_states").length + financial.filter((f) => f.verification_status === "source_states").length;
+    lines.push(`${p.display_name}: ${facts.length + financial.length} claims extracted, ${passed} verified against page text`);
+  }
+  await repo.setRunCompanyStatus(db, runId, p.company_id, "done", null);
+}
+
+/** Rescore every finished company in the run, after dedupe. Pure code, no API calls. */
+export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
+  const done = await repo.doneCompanies(db, runId);
+  const dedupeInput: DedupeCompany[] = [];
+  for (const c of done) {
+    const ev = await repo.loadEvidence(db, runId, c.company_id);
+    dedupeInput.push({
+      id: c.company_id,
+      display_name: c.display_name,
+      primary_domain: c.primary_domain,
+      state: c.hq_state,
+      verified_phones: ev.facts.filter((f) => f.field === "phone" && f.verification_status === "source_states").map((f) => f.value),
+      verified_addresses: ev.facts.filter((f) => f.field === "hq_address" && f.verification_status === "source_states").map((f) => f.value),
+    });
+  }
+  const d = dedupeCompanies(dedupeInput);
+  for (const m of d.merges) await repo.applyMerge(db, runId, m.kept_company_id, m.merged_company_id, m.matched_key);
+
+  const benchmark = await repo.getBenchmark(db, criteria.industry_key);
+  for (const c of done) {
+    if (d.mergedInto.has(c.company_id)) continue;
+    await repo.deleteEstimates(db, runId, c.company_id);
+    const ev = await repo.loadEvidence(db, runId, c.company_id);
+    const financial = [...ev.financial];
+    const est = estimateEbitda(financial, criteria, benchmark, () => newId("f_"));
+    if (est) {
+      await repo.saveFacts(db, runId, [], [est]);
+      financial.push(est);
+    }
+    const extraFlags = [...(d.flags.get(c.company_id) ?? [])];
+    if (!c.primary_domain) extraFlags.push("no website identity");
+    else if (![...ev.pages.values()].some((pg) => pg.registrable_domain === c.primary_domain && pg.text_status === "ok")) {
+      extraFlags.push("website unconfirmed (own site not fetched)");
+    }
+    if (![...ev.pages.values()].some((pg) => pg.text_status === "ok")) extraFlags.push("thin evidence");
+    const s = scoreCompany({
+      company: { id: c.company_id, display_name: c.display_name, aliases: c.aliases ?? [], primary_domain: c.primary_domain },
+      facts: ev.facts,
+      financial,
+      pages: ev.pages,
+      criteria,
+      extraFlags,
+    });
+    await repo.saveScore(db, runId, c.company_id, s);
+  }
+}
+
+export async function continueRun(db: Db, runId: string): Promise<BatchOutcome> {
+  const run = await repo.getRun(db, runId);
+  if (!run) throw new Error("run not found");
+  const deadline = Date.now() + RUNTIME.requestDeadlineMs;
+  const lines: string[] = [];
+  const ctx = ctxFor(db, runId, deadline, lines);
+  let processed = 0;
+  let failed = 0;
+  let stop: { status: repo.RunStatus; reason: string } | null = null;
+
+  try {
+    const batch = await repo.nextPending(db, runId, RUNTIME.batchSize);
+    const queue = [...batch];
+    const worker = async () => {
+      while (queue.length && !stop) {
+        if (deadline - Date.now() < RUNTIME.minTimeToStartCompanyMs) {
+          stop = { status: "partial", reason: "Stopped: not enough time left in this request to start another company" };
+          return;
+        }
+        const p = queue.shift()!;
+        try {
+          await processCompany(db, runId, run.criteria, p, ctx, lines);
+          processed++;
+          // Flush progress so the UI's log updates while the batch is still running.
+          await repo.appendLog(db, runId, lines.splice(0));
+        } catch (e) {
+          const s = stopFromError(e);
+          if (s) {
+            // Leave the company pending so Continue can retry it.
+            stop = stop ?? s;
+            lines.push(`${p.display_name}: ${s.reason}`);
+            return;
+          }
+          failed++;
+          const msg = e instanceof ExtractionError ? e.message : `error: ${(e as Error).message}`;
+          lines.push(`${p.display_name}: failed (${msg})`);
+          await repo.setRunCompanyStatus(db, runId, p.company_id, "failed", msg.slice(0, 500));
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(RUNTIME.concurrency, batch.length) }, worker));
+    await rescoreRun(db, runId, run.criteria);
+  } finally {
+    await repo.appendLog(db, runId, lines);
+  }
+
+  const pending = await repo.pendingCount(db, runId);
+  const s = stop as { status: repo.RunStatus; reason: string } | null;
+  let status: repo.RunStatus;
+  let reason: string | null;
+  if (s) {
+    status = s.status;
+    reason = s.reason;
+  } else if (pending === 0) {
+    status = "complete";
+    reason = null;
+  } else {
+    status = "running";
+    reason = null;
+  }
+  await repo.setRunStatus(db, runId, status, reason);
+  return { status, stopReason: reason, processed, failed, pending };
+}
