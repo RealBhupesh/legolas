@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 import { actualCost, checkCall, worstCaseCost } from "@/lib/limits";
 import { csvCell, toCsv } from "@/lib/csv";
 
-const gather = { model: "claude-sonnet-5-5", inputTokens: 70_000, maxTokens: 2000, searchMaxUses: 1 };
+const gather = { model: "openai/gpt-oss-120b", inputTokens: 1_000_000, maxTokens: 100_000, searchMaxUses: 1 };
 
 describe("limits", () => {
   it("computes worst-case cost from max_uses and max_tokens at list price", () => {
-    // 70k * $2/M + 2k * $10/M + 1 * $0.01
-    expect(worstCaseCost(gather)).toBeCloseTo(0.14 + 0.02 + 0.01, 6);
+    // 1M * $0.15/M + 100k * $0.60/M + 1 Tavily credit * $0.008
+    expect(worstCaseCost(gather)).toBeCloseTo(0.15 + 0.06 + 0.008, 6);
   });
 
   it("refuses a call that would cross the run spend cap before it is sent", () => {
-    const r = checkCall({ runSpendUsd: 2.9, runSearches: 0, daySpendUsd: 2.9, daySearches: 0 }, gather, true);
+    const r = checkCall({ runSpendUsd: 2.85, runSearches: 0, daySpendUsd: 2.85, daySearches: 0 }, gather, true);
     expect(r.ok).toBe(false);
     expect(r.scope).toBe("run");
   });
@@ -22,7 +22,7 @@ describe("limits", () => {
   });
 
   it("refuses a call that would cross the daily cap", () => {
-    expect(checkCall({ runSpendUsd: 0, runSearches: 0, daySpendUsd: 9.9, daySearches: 0 }, gather, true)).toMatchObject({
+    expect(checkCall({ runSpendUsd: 0, runSearches: 0, daySpendUsd: 9.85, daySearches: 0 }, gather, true)).toMatchObject({
       ok: false,
       scope: "daily",
     });
@@ -37,7 +37,8 @@ describe("limits", () => {
   });
 
   it("prices actual usage including searches", () => {
-    expect(actualCost("claude-sonnet-5-5", { input_tokens: 1_000_000, output_tokens: 100_000 }, 3)).toBeCloseTo(2 + 1 + 0.03, 6);
+    expect(actualCost("openai/gpt-oss-120b", { input_tokens: 1_000_000, output_tokens: 100_000 }, 3)).toBeCloseTo(0.15 + 0.06 + 0.024, 6);
+    expect(actualCost("openai/gpt-oss-20b", { input_tokens: 1_000_000, output_tokens: 1_000_000 }, 0)).toBeCloseTo(0.075 + 0.3, 6);
   });
 });
 

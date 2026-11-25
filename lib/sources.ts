@@ -12,7 +12,7 @@ const ATTRIBUTION_RE =
  *  - company-profile data domain  -> third_party_estimate
  *  - other publication            -> news_report when the quote attributes the figure to the
  *                                    company or its owner
- * Otherwise code has no answer; Claude's suggestion is used and flagged (fromModel=true).
+ * Otherwise code has no answer; the model's suggestion is used and flagged (fromModel=true).
  */
 export function classifySource(
   page: Page | undefined,

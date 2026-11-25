@@ -1,8 +1,9 @@
-import Anthropic from "@anthropic-ai/sdk";
-import { RUNTIME, SEARCH_PRICE_USD } from "../config";
+import Groq from "groq-sdk";
+import type { ChatCompletion as GroqChatCompletion, ChatCompletionCreateParamsNonStreaming } from "groq-sdk/resources/chat/completions";
+import { RUNTIME } from "../config";
 import { actualCost, checkCall, DeadlineError, LimitError, type CallBudget, type SpendSoFar } from "../limits";
 
-/** Where usage rows go and where spend-so-far comes from. The DB implements it; tests can stub it. */
+/** Where usage rows go and where spend-so-far comes from. The DB implements it; scripts can stub it. */
 export interface UsageStore {
   spent(runId: string | null): Promise<SpendSoFar>;
   record(row: UsageRow): Promise<void>;
@@ -15,9 +16,12 @@ export interface UsageRow {
   input_tokens: number;
   output_tokens: number;
   cache_tokens: number;
+  /** Tavily search requests. */
   web_search_requests: number;
+  /** Pages fetched (by our own fetcher or Tavily extract). */
   web_fetch_requests: number;
   cost_usd: number;
+  /** Search and extract fees (Tavily credits), included in cost_usd. */
   search_cost_usd: number;
   outcome: string;
 }
@@ -31,49 +35,64 @@ export interface CallContext {
   log?: (line: string) => void;
 }
 
-let client: Anthropic | null = null;
-function getClient(): Anthropic {
+export const zeroUsage = (ctx: CallContext, stage: string, model: string, outcome: string): UsageRow => ({
+  run_id: ctx.runId,
+  stage,
+  model,
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_tokens: 0,
+  web_search_requests: 0,
+  web_fetch_requests: 0,
+  cost_usd: 0,
+  search_cost_usd: 0,
+  outcome,
+});
+
+/** Refuse before spending if the worst case would cross a run or daily cap. */
+export async function ensureBudget(ctx: CallContext, budget: CallBudget): Promise<void> {
+  const spent = await ctx.usage.spent(ctx.runId);
+  const check = checkCall(spent, budget, ctx.runId !== null);
+  if (!check.ok) throw new LimitError(check.reason!, check.scope!);
+  if (ctx.deadline - Date.now() <= 1_000) throw new DeadlineError();
+}
+
+let client: Groq | null = null;
+function getClient(): Groq {
   // Retries are handled below so they can respect the request deadline and be logged.
-  if (!client) client = new Anthropic({ maxRetries: 0 });
+  if (!client) client = new Groq({ maxRetries: 0 });
   return client;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function retryable(e: unknown): boolean {
-  if (e instanceof Anthropic.RateLimitError) return true; // 429
-  if (e instanceof Anthropic.InternalServerError) return true; // 5xx incl. 529 overloaded
-  if (e instanceof Anthropic.APIConnectionTimeoutError) return false; // our own timeout: don't retry blindly
-  if (e instanceof Anthropic.APIConnectionError) return true;
-  if (e instanceof Anthropic.APIError && typeof e.status === "number" && e.status >= 500) return true;
+  if (e instanceof Groq.RateLimitError) return true; // 429
+  if (e instanceof Groq.InternalServerError) return true; // 5xx incl. 503 over capacity
+  if (e instanceof Groq.APIConnectionTimeoutError) return false; // our own timeout
+  if (e instanceof Groq.APIConnectionError) return true;
   return false;
 }
 
-export interface CallResult {
-  message: Anthropic.Message;
-  costUsd: number;
-}
+export type ChatParams = ChatCompletionCreateParamsNonStreaming;
+export type ChatCompletion = GroqChatCompletion;
 
 /**
- * Every Claude call goes through here:
+ * Every model call goes through here:
  *  1. refuse up front if the call's worst case would cross a run or daily cap;
  *  2. apply min(per-call timeout, remaining request deadline) via AbortController;
- *  3. retry 429 / 529 / 5xx at most twice (2 s, then 6 s) if the deadline allows;
- *  4. write an api_usage row for every attempt that returned usage.
+ *  3. retry 429 / 5xx at most twice (2 s, then 6 s) if the deadline allows;
+ *  4. write an api_usage row for every attempt.
  */
-export async function callClaude(
+export async function callModel(
   ctx: CallContext,
   stage: string,
-  params: Anthropic.MessageCreateParamsNonStreaming,
+  params: ChatParams,
   opts: { timeoutMs: number; budget: CallBudget },
-): Promise<CallResult> {
+): Promise<ChatCompletion> {
   for (let attempt = 0; ; attempt++) {
-    const spent = await ctx.usage.spent(ctx.runId);
-    const check = checkCall(spent, opts.budget, ctx.runId !== null);
-    if (!check.ok) throw new LimitError(check.reason!, check.scope!);
-
+    await ensureBudget(ctx, opts.budget);
     const remaining = ctx.deadline - Date.now();
-    if (remaining <= 1_000) throw new DeadlineError();
     const timeout = Math.min(opts.timeoutMs, remaining - 500);
 
     const controller = new AbortController();
@@ -81,61 +100,29 @@ export async function callClaude(
     const onOuterAbort = () => controller.abort();
     ctx.signal?.addEventListener("abort", onOuterAbort);
     try {
-      const message = await getClient().messages.create(params, { signal: controller.signal, timeout });
-      const searches = message.usage.server_tool_use?.web_search_requests ?? 0;
-      const fetches = message.usage.server_tool_use?.web_fetch_requests ?? 0;
-      const cost = actualCost(message.model, message.usage, searches);
+      const res = await getClient().chat.completions.create(params, { signal: controller.signal, timeout });
+      const u = res.usage;
+      const input = u?.prompt_tokens ?? 0;
+      const output = u?.completion_tokens ?? 0;
+      const cost = actualCost(res.model || String(params.model), { input_tokens: input, output_tokens: output }, 0);
       await ctx.usage.record({
-        run_id: ctx.runId,
-        stage,
-        model: message.model,
-        input_tokens: message.usage.input_tokens,
-        output_tokens: message.usage.output_tokens,
-        cache_tokens: (message.usage.cache_read_input_tokens ?? 0) + (message.usage.cache_creation_input_tokens ?? 0),
-        web_search_requests: searches,
-        web_fetch_requests: fetches,
+        ...zeroUsage(ctx, stage, res.model || String(params.model), res.choices[0]?.finish_reason ?? "unknown"),
+        input_tokens: input,
+        output_tokens: output,
         cost_usd: cost,
-        search_cost_usd: searches * SEARCH_PRICE_USD,
-        outcome: message.stop_reason ?? "unknown",
       });
-      ctx.log?.(
-        `${stage}: ${message.usage.input_tokens} in / ${message.usage.output_tokens} out, ${searches} searches, ${fetches} fetches, $${cost.toFixed(4)} (${message.stop_reason})`,
-      );
-      return { message, costUsd: cost };
+      ctx.log?.(`${stage}: ${input} in / ${output} out tokens, $${cost.toFixed(4)} (${res.choices[0]?.finish_reason})`);
+      return res;
     } catch (e) {
-      if (controller.signal.aborted && !(e instanceof Anthropic.APIError && e.status)) {
-        // Timed out or cancelled: no usage is returned to us, so record a zero-token marker row.
-        await ctx.usage.record({
-          run_id: ctx.runId,
-          stage,
-          model: String(params.model),
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_tokens: 0,
-          web_search_requests: 0,
-          web_fetch_requests: 0,
-          cost_usd: 0,
-          search_cost_usd: 0,
-          outcome: "timeout",
-        });
+      if (controller.signal.aborted && !(e instanceof Groq.APIError && e.status)) {
+        await ctx.usage.record(zeroUsage(ctx, stage, String(params.model), "timeout"));
         throw new DeadlineError(`Stopped: ${stage} call timed out`);
       }
       const backoff = RUNTIME.retryBackoffMs[attempt];
       if (retryable(e) && backoff !== undefined && ctx.deadline - Date.now() > backoff + 5_000) {
-        ctx.log?.(`${stage}: retry ${attempt + 1} after ${e instanceof Anthropic.APIError ? e.status : "connection error"}`);
-        await ctx.usage.record({
-          run_id: ctx.runId,
-          stage,
-          model: String(params.model),
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_tokens: 0,
-          web_search_requests: 0,
-          web_fetch_requests: 0,
-          cost_usd: 0,
-          search_cost_usd: 0,
-          outcome: `retry_${e instanceof Anthropic.APIError ? e.status : "conn"}`,
-        });
+        const status = e instanceof Groq.APIError ? e.status : "conn";
+        ctx.log?.(`${stage}: retry ${attempt + 1} after ${status}`);
+        await ctx.usage.record(zeroUsage(ctx, stage, String(params.model), `retry_${status}`));
         await sleep(backoff);
         continue;
       }
@@ -154,12 +141,4 @@ export class ExtractionError extends Error {
   ) {
     super(message);
   }
-}
-
-/** Text of the final assistant turn. */
-export function textOf(message: Anthropic.Message): string {
-  return message.content
-    .filter((b): b is Anthropic.TextBlock => b.type === "text")
-    .map((b) => b.text)
-    .join("");
 }

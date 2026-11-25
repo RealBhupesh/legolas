@@ -332,7 +332,7 @@ export async function runView(db: Db, runId: string) {
   const fin = await db.query<{ data: FinancialFact }>(`SELECT data FROM financial_facts WHERE run_id=$1`, [runId]);
   const usage = await db.query<{ cost: number; search_cost: number; searches: number; fetches: number; input: number; output: number; calls: number }>(
     `SELECT COALESCE(SUM(cost_usd),0)::float AS cost, COALESCE(SUM(search_cost_usd),0)::float AS search_cost,
-            COALESCE(SUM(web_search_requests),0)::int AS searches, COALESCE(SUM(web_fetch_requests),0)::int AS fetches,
+            COALESCE(SUM(web_search_requests),0)::int AS searches, (SELECT COUNT(*)::int FROM pages WHERE run_id=$1) AS fetches,
             COALESCE(SUM(input_tokens),0)::int AS input, COALESCE(SUM(output_tokens),0)::int AS output, COUNT(*)::int AS calls
      FROM api_usage WHERE run_id=$1`,
     [runId],

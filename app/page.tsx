@@ -251,7 +251,7 @@ export default function SearchPage() {
           </>
         )}
         {busy === "run" && (
-          <p className="muted text-sm">Discovery runs up to 4 web searches and reads a couple of pages. It usually takes one to two minutes.</p>
+          <p className="muted text-sm">Discovery writes up to 4 search queries, runs them, and picks candidates from the results. It usually takes under a minute.</p>
         )}
         {error && (
           <p className="panel p-3 text-sm" style={{ color: "var(--bad)", background: "var(--bad-bg)" }}>

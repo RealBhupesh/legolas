@@ -14,7 +14,8 @@ import type { Criteria, Page } from "./types";
 import type { Db } from "./db";
 import { newId } from "./db";
 import * as repo from "./db/repo";
-import type { CapturedFetch, CapturedSearch } from "./ai/calls";
+import type { CapturedSearch } from "./web/tavily";
+import type { FetchedPage } from "./web/fetch";
 
 /**
  * Request 1 (startRun): discovery. Request 2+ (continueRun): gather, extract, verify and score
@@ -34,9 +35,8 @@ function ctxFor(db: Db, runId: string, deadline: number, logLines: string[]): Ca
   return { runId, deadline, usage: repo.usageStore(db), log: (l) => logLines.push(l) };
 }
 
-function logSearches(lines: string[], searches: CapturedSearch[], fetches: CapturedFetch[]) {
+function logSearches(lines: string[], searches: CapturedSearch[]) {
   for (const s of searches) lines.push(`searched: "${s.query}" -> ${s.error ? `error ${s.error}` : `${s.results.length} results`}`);
-  for (const f of fetches) lines.push(`fetched: ${f.url} ${f.error ? `(error ${f.error})` : `(${f.content_type}, ${f.text.length} chars)`}`);
 }
 
 function stopFromError(e: unknown): { status: repo.RunStatus; reason: string } | null {
@@ -64,9 +64,7 @@ export async function discoverMore(db: Db, runId: string): Promise<BatchOutcome>
       [runId],
     );
     const d = await discover(ctx, run.thesis_text, run.criteria, existing.rows.map((r) => r.display_name));
-    logSearches(lines, d.searches, d.fetches);
-    // Discovery fetches are stored as pages too (no company yet), so every lead stays traceable.
-    for (const f of d.fetches) await repo.savePage(db, runId, null, pageFromFetch(f, new Map()));
+    logSearches(lines, d.searches);
 
     let count = await repo.runCompanyCount(db, runId);
     const seen = new Set<string>();
@@ -114,7 +112,7 @@ export async function discoverMore(db: Db, runId: string): Promise<BatchOutcome>
   }
 }
 
-function pageFromFetch(f: CapturedFetch, sourceDates: Map<string, string | null>): Page {
+function pageFromFetch(f: FetchedPage, searchDates: Map<string, string | null>): Page {
   const supported = !f.error && isSupportedContentType(f.content_type);
   const text = supported ? sanitizePageText(f.text) : "";
   return {
@@ -125,11 +123,11 @@ function pageFromFetch(f: CapturedFetch, sourceDates: Map<string, string | null>
     text,
     text_status: f.error ? "error" : !supported ? "unsupported_format" : text.trim() ? "ok" : "empty",
     retrieved_at: new Date(f.retrieved_at).toISOString(),
-    source_date: sourceDates.get(f.url) ?? null,
+    source_date: f.source_date ?? searchDates.get(f.url) ?? searchDates.get(f.requested_url) ?? null,
   };
 }
 
-/** Parse "page_age" strings like "March 3, 2024" or "2024-03-03" into YYYY-MM-DD. */
+/** Parse published-date strings like "March 3, 2024" or "2024-03-03" into YYYY-MM-DD. */
 function toDate(s: string | null): string | null {
   if (!s) return null;
   const d = new Date(s);
@@ -145,15 +143,15 @@ async function processCompany(db: Db, runId: string, criteria: Criteria, p: repo
     city: p.candidate.city,
     state: p.candidate.state,
   });
-  logSearches(lines, g.searches, g.fetches);
+  logSearches(lines, g.searches);
   const sourceDates = new Map<string, string | null>();
-  for (const s of g.searches) for (const r of s.results) sourceDates.set(r.url, toDate(r.page_age));
+  for (const s of g.searches) for (const r of s.results) sourceDates.set(r.url, toDate(r.published_date));
 
   const pages = new Map<string, Page>();
   const local = new Map<string, string>();
   const forModel: Array<{ localId: string; url: string; text: string; supported: boolean }> = [];
   let i = 0;
-  for (const f of g.fetches) {
+  for (const f of g.pages) {
     const page = pageFromFetch(f, sourceDates);
     await repo.savePage(db, runId, p.company_id, page);
     if (page.text_status === "error" || page.text_status === "empty") continue;

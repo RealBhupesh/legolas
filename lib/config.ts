@@ -4,45 +4,49 @@
  * the real token counts so costs can be recomputed.
  */
 
-export const MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
-export const EXTRACT_MODEL = process.env.CLAUDE_EXTRACT_MODEL || MODEL;
-
-// Basic tool versions, per PLAN.md. Newer dynamic-filtering versions exist; adopt only
-// if the spike shows a clear gain.
-export const WEB_SEARCH_TOOL = "web_search_20250305" as const;
-export const WEB_FETCH_TOOL = "web_fetch_20250910" as const;
+/** Groq-hosted OpenAI open-weight models. 120b extracts facts; 20b does the lighter calls. */
+export const MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+export const LIGHT_MODEL = process.env.GROQ_LIGHT_MODEL || "openai/gpt-oss-20b";
 
 export const PRICES: Record<string, { input: number; output: number; cacheRead: number }> = {
-  // USD per million tokens
-  "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1 },
-  "claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2 },
-  "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01 },
-  "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2 },
+  // USD per million tokens (Groq list prices; reasoning tokens bill as output)
+  "openai/gpt-oss-120b": { input: 0.15, output: 0.6, cacheRead: 0.075 },
+  "openai/gpt-oss-20b": { input: 0.075, output: 0.3, cacheRead: 0.0375 },
 };
-export const SEARCH_PRICE_USD = 10 / 1000; // $10 per 1,000 searches
+
+/** Tavily: 1 credit per basic search, 1 credit per 5 successful basic extractions. */
+export const TAVILY_CREDIT_USD = 0.008;
+export const SEARCH_PRICE_USD = TAVILY_CREDIT_USD;
 
 export function priceFor(model: string) {
-  // Unknown model: price it like the most expensive known one so limits stay safe.
-  return PRICES[model] ?? { input: 4, output: 20, cacheRead: 0.2 };
+  // Unknown model: price it high so limits stay safe.
+  return PRICES[model] ?? { input: 1, output: 4, cacheRead: 1 };
 }
 
 export const BOUNDS = {
-  parse: { max_tokens: 800, timeoutMs: 20_000 },
-  discoveryGather: { max_tokens: 2000, timeoutMs: 90_000, searchMaxUses: 4, fetchMaxUses: 2 },
-  discoveryExtract: { max_tokens: 3000, timeoutMs: 45_000 },
-  companyGather: { max_tokens: 2000, timeoutMs: 90_000, searchMaxUses: 1, fetchMaxUses: 3 },
-  companyExtract: { max_tokens: 3000, timeoutMs: 45_000 },
-  maxContentTokens: 6000,
+  // max_completion_tokens includes reasoning tokens for gpt-oss, so these are larger than
+  // the visible JSON needs.
+  parse: { max_tokens: 3000, timeoutMs: 30_000 },
+  queries: { max_tokens: 2000, timeoutMs: 30_000 },
+  discoveryExtract: { max_tokens: 6000, timeoutMs: 45_000 },
+  companyExtract: { max_tokens: 10_000, timeoutMs: 60_000 },
+  discoverySearches: 4,
+  discoveryResultsPerSearch: 8,
+  companySearches: 1,
+  companyResultsPerSearch: 5,
+  /** Pages fetched per company: homepage, one about/contact page, one search result. */
+  companyPageFetches: 3,
+  fetchTimeoutMs: 15_000,
+  fetchMaxBytes: 2_000_000,
+  /** Stored page text cap. */
   pageTextChars: 40_000,
-  /** At most this many pause_turn continuations per gather. */
-  maxPauseTurns: 3,
+  /** Per-page text sent to the extraction model (keeps a company within Groq TPM limits). */
+  extractPageChars: 12_000,
 };
 
 /** Worst-case input tokens per call, used only for the pre-call limit check. */
 export const WORST_CASE_INPUT_TOKENS = {
-  parse: 3_000,
-  discoveryGather: 90_000,
-  companyGather: 70_000,
+  parse: 2_000,
 };
 
 export const RUNTIME = {

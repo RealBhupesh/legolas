@@ -17,7 +17,7 @@ import type {
 } from "./types";
 
 /**
- * scoreCompany is a pure function. Claude never produces a score. Only facts with status
+ * scoreCompany is a pure function. The model never produces a score. Only facts with status
  * source_states earn points; unverified, unsupported and unknown facts add zero to every part.
  */
 

@@ -33,6 +33,10 @@ export const ThesisSchema = z.object({
 });
 export type ThesisExtraction = z.infer<typeof ThesisSchema>;
 
+export const QueriesSchema = z.object({
+  queries: z.array(z.string()).describe("2 to 4 web search queries, each under 12 words"),
+});
+
 export const CandidatesSchema = z.object({
   candidates: z.array(
     z.object({
