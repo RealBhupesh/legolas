@@ -65,7 +65,10 @@ export const WORST_CASE_INPUT_TOKENS = {
 };
 
 export const RUNTIME = {
-  requestDeadlineMs: 240_000,
+  /** Override with REQUEST_DEADLINE_MS (e.g. to test that a deadline stops cleanly). */
+  get requestDeadlineMs() {
+    return num("REQUEST_DEADLINE_MS", 240_000);
+  },
   minTimeToStartCompanyMs: 90_000,
   batchSize: 3,
   get concurrency() {

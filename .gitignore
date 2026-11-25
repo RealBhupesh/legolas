@@ -7,3 +7,4 @@ spike-output.json
 try-run-output.json
 next-env.d.ts
 *.tsbuildinfo
+run-*.json

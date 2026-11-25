@@ -25,6 +25,7 @@ npm test               # offline unit tests, no network
 npm run seed-demo      # a clearly labeled DEMO run from fixture pages, no API calls
 npm run spike -- https://www.some-company.com "Some Company"   # compatibility spike, a few cents
 npm run try-run -- "US HVAC businesses, \$2M to \$10M EBITDA"  # one real batch from the CLI
+npm run full-run -- "Texas commercial landscaping, \$5M-20M revenue"  # every batch until done or a limit stops it
 ```
 
 ## How a run works
@@ -68,6 +69,18 @@ Only `source_states` facts earn points. Groups: **Confirmed match** (35-point si
 ```sql
 INSERT INTO margin_benchmarks VALUES ('hvac', 0.08, 0.12, 'https://…', '2025-06-01', 'your name');
 ```
+
+## What live runs showed (25 November 2026)
+
+| Thesis | Companies | Groups | Cost |
+| --- | --- | --- | --- |
+| US HVAC, $2M–10M EBITDA | 12 | 12 needs checking | $0.16 |
+| Texas commercial landscaping, $5M–20M revenue | 12 | 11 needs checking, 1 outside (Florida HQ) | $0.14 |
+| Midwest specialty food distributors, $10M–50M revenue | 11 | 10 needs checking, 1 possible (Owler estimate) | $0.14 |
+
+No company reached Confirmed match: none of these small private firms publishes a current figure in range. Every figure shown as "Source states" was checked by hand against its stored page text. A constrained run confirmed that a deadline marks the run `partial` and a search cap marks it `limited`, with finished companies kept and the rest left pending. `REQUEST_DEADLINE_MS` overrides the 240-second deadline for that kind of test.
+
+A website only counts as a company's own domain if its homepage names the company. In testing, the candidate step guessed couple.com (a dating app) for a Chicago produce wholesaler. That pairing is now rejected and flagged, and the site's text no longer counts as company-reported.
 
 ## Known limits
 

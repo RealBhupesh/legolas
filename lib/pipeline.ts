@@ -4,12 +4,13 @@ import { LIMITS, RUNTIME } from "./config";
 import { dedupeCompanies, type DedupeCompany } from "./dedupe";
 import { identityDomain, registrableDomain } from "./domains";
 import { evaluateExtraction } from "./evaluate";
-import { estimateEbitda } from "./financial";
+import { applyFinancialFlags, estimateEbitda } from "./financial";
 import { normalizeStateCode } from "./geo";
 import { DeadlineError, LimitError } from "./limits";
 import { scoreCompany } from "./score";
-import { normalizeName } from "./text";
-import { isSupportedContentType, verifyAboutFact } from "./verify";
+import { normalizeName, siteNamesCompany } from "./text";
+import { isSupportedContentType, verifyAboutFact, verifyFinancialFact } from "./verify";
+import { classifySource } from "./sources";
 import type { Criteria, Page } from "./types";
 import type { Db } from "./db";
 import { newId } from "./db";
@@ -183,6 +184,19 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
   const dedupeInput: DedupeCompany[] = [];
   for (const c of done) {
     const ev = await repo.loadEvidence(db, runId, c.company_id);
+    // Identity check: the site's homepage must name the company before its domain counts as
+    // the company's own (a guessed URL or a directory listing must not lend its text).
+    if (c.primary_domain) {
+      const isRoot = (u: string) => new URL(u).pathname.replace(/\/+$/, "") === "";
+      const home = [...ev.pages.values()].find((pg) => pg.registrable_domain === c.primary_domain && pg.text_status === "ok" && isRoot(pg.url));
+      // A website URL with a path is a listing on someone else's site unless the root names the company.
+      const listing = !home && !!c.website_url && !isRoot(c.website_url);
+      if ((home && !siteNamesCompany(home.text, c.display_name)) || listing) {
+        await repo.rejectCompanyDomain(db, c.company_id, c.primary_domain);
+        c.identity_keys = { ...(c.identity_keys ?? {}), rejected_domain: c.primary_domain };
+        c.primary_domain = null;
+      }
+    }
     dedupeInput.push({
       id: c.company_id,
       display_name: c.display_name,
@@ -210,14 +224,32 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
         f.verification_reason = v.reason;
       }
     }
-    const financial = [...ev.financial];
+    for (const f of ev.financial) {
+      if (f.source_type === "our_calculation") continue;
+      const page = f.page_id ? ev.pages.get(f.page_id) : undefined;
+      const { sourceType, fromModel } = classifySource(page, identity, f.quote, f.source_type_suggested);
+      const v = verifyFinancialFact(
+        { page_id: f.page_id, quote: f.quote, metric: f.metric, value_low: f.value_low, value_high: f.value_high, entity_name_in_source: f.entity_name_in_source },
+        ev.pages,
+        identity,
+        sourceType,
+      );
+      f.source_type = sourceType;
+      f.source_type_from_model = fromModel;
+      f.verification_status = v.status;
+      f.verification_reason = v.reason;
+    }
+    const reflagged = applyFinancialFlags(ev.financial, new Date());
+    await repo.saveFacts(db, runId, [], reflagged);
+    const financial = [...reflagged];
     const est = estimateEbitda(financial, criteria, benchmark, () => newId("f_"));
     if (est) {
       await repo.saveFacts(db, runId, [], [est]);
       financial.push(est);
     }
     const extraFlags = [...(d.flags.get(c.company_id) ?? [])];
-    if (!c.primary_domain) extraFlags.push("no website identity");
+    if (c.identity_keys?.rejected_domain) extraFlags.push(`${c.identity_keys.rejected_domain} does not name this company; not used as its website`);
+    else if (!c.primary_domain) extraFlags.push("no website identity");
     else if (![...ev.pages.values()].some((pg) => pg.registrable_domain === c.primary_domain && pg.text_status === "ok")) {
       extraFlags.push("website unconfirmed (own site not fetched)");
     }

@@ -1,7 +1,7 @@
 import { BOUNDS, inputCharBudget, LIGHT_MODEL, MODEL } from "../config";
 import { identityDomain, isNonIdentityUrl, registrableDomain } from "../domains";
 import { normalizeStateCode, statesForRegion } from "../geo";
-import { normalizeForMatch, textNamesCompany } from "../text";
+import { normalizeForMatch, siteNamesCompany, textNamesCompany } from "../text";
 import type { Criteria } from "../types";
 import { aboutLinks } from "../web/html";
 import { fetchPage, type FetchedPage } from "../web/fetch";
@@ -80,7 +80,8 @@ const CANDIDATES_SYSTEM = `You pick candidate acquisition targets out of web sea
 ${UNTRUSTED_RULE}
 Rules:
 - Only include operating companies that appear in the results. Never invent a company or a URL.
-- website_url: the company's own website, only if a result URL is on the company's own site; otherwise ''. Directory, review, social, broker and list pages are never a company's own website.
+- name: the company's name only, as written in the results, with no notes or parentheses.
+- website_url: the company's own website, only if a result URL is on the company's own site; otherwise ''. Never guess a domain from the company's name. Directory, review, social, broker and list pages are never a company's own website.
 - lead_url: the result URL where you found the company.
 - Skip companies that are clearly outside the industry or geography, franchisors, and large public companies.
 - city/state: only if the result shows them, else ''.`;
@@ -190,8 +191,16 @@ export async function gatherCompany(
 
   const ownDomain = identityDomain(company.website_url);
   if (ownDomain) {
-    const home = await add(company.website_url);
-    if (home?.html) {
+    // A website URL with a path is usually a listing on someone else's site; fetch the site's
+    // homepage first (that decides identity), then the listing as ordinary evidence.
+    const given = new URL(company.website_url);
+    const isListing = given.pathname.replace(/\/+$/, "") !== "";
+    const home = await add(isListing ? given.origin : company.website_url);
+    if (isListing) await add(company.website_url);
+    const homeNamesCompany = !home || home.error || !home.text ? null : siteNamesCompany(`${home.title}\n${home.text}`, company.name);
+    if (homeNamesCompany === false) {
+      ctx.log?.(`${company.name}: ${given.hostname} does not name the company; not used as its website`);
+    } else if (home?.html) {
       const about = aboutLinks(home.html, home.url)[0];
       if (about) await add(about);
     } else if (home && !home.error && pages.length < BOUNDS.companyPageFetches) {

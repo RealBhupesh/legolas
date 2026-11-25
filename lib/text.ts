@@ -130,3 +130,20 @@ export function normalizeAddress(a: string): { street: string; zip: string } | n
     .trim();
   return { street: s, zip: zip[1] };
 }
+
+/** Words that describe a business rather than name it. */
+const NAME_GENERIC = new Set(
+  "inc llc co corp company companies dist distributing distribution distributors distributor foods food services service group the and of via acquisition heating cooling air conditioning hvac landscaping landscape lawn care mechanical systems enterprises holdings".split(" "),
+);
+
+/**
+ * Does a page (title + text) name this company? Used before a website is trusted as the
+ * company's own identity: a guessed or directory URL must not lend its text to the company.
+ */
+export function siteNamesCompany(pageText: string, name: string): boolean {
+  const words = new Set(normalizeForMatch(pageText).replace(/&/g, " and ").replace(/[^a-z0-9 ]+/g, " ").split(" ").filter(Boolean));
+  const core = normalizeName(name).split(" ").filter(Boolean);
+  const significant = core.filter((t) => !NAME_GENERIC.has(t) && t.length >= 2).slice(0, 2);
+  const needed = significant.length ? significant : core.slice(0, 2);
+  return needed.length > 0 && needed.every((t) => words.has(t));
+}

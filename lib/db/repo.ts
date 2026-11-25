@@ -237,7 +237,7 @@ export async function saveFacts(db: Db, runId: string, facts: CompanyFact[], fin
   for (const f of financial) {
     await db.query(
       `INSERT INTO financial_facts (id, run_id, company_id, data, metric, verification_status) VALUES ($1,$2,$3,$4,$5,$6)
-       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data`,
+       ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, verification_status = EXCLUDED.verification_status`,
       [f.id, runId, f.company_id, JSON.stringify(f), f.metric, f.verification_status],
     );
   }
@@ -265,6 +265,15 @@ export async function loadEvidence(db: Db, runId: string, companyId: string) {
 
 export async function updateFactVerification(db: Db, factId: string, status: string, reason: string | null) {
   await db.query(`UPDATE facts SET verification_status=$2, verification_reason=$3 WHERE id=$1`, [factId, status, reason]);
+}
+
+/** The website did not name the company: stop treating it as the company's own domain. */
+export async function rejectCompanyDomain(db: Db, companyId: string, domain: string) {
+  await db.query(
+    `UPDATE companies SET primary_domain=NULL, website_url=NULL,
+       identity_keys = identity_keys || jsonb_build_object('rejected_domain', $2::text), updated_at=now() WHERE id=$1`,
+    [companyId, domain],
+  );
 }
 
 export async function getBenchmark(db: Db, industryKey: string): Promise<MarginBenchmark | null> {
@@ -305,8 +314,16 @@ export async function applyMerge(db: Db, runId: string, keptId: string, mergedId
 }
 
 export async function doneCompanies(db: Db, runId: string) {
-  const r = await db.query<{ company_id: string; display_name: string; primary_domain: string | null; aliases: string[]; hq_state: string | null }>(
-    `SELECT rc.company_id, c.display_name, c.primary_domain, c.aliases, c.hq_state
+  const r = await db.query<{
+    company_id: string;
+    display_name: string;
+    primary_domain: string | null;
+    aliases: string[];
+    hq_state: string | null;
+    website_url: string | null;
+    identity_keys: { rejected_domain?: string };
+  }>(
+    `SELECT rc.company_id, c.display_name, c.primary_domain, c.aliases, c.hq_state, c.website_url, c.identity_keys
      FROM run_companies rc JOIN companies c ON c.id = rc.company_id WHERE rc.run_id=$1 AND rc.status='done' ORDER BY rc.position`,
     [runId],
   );

@@ -12,7 +12,8 @@
     "spike": "tsx scripts/spike.ts",
     "try-run": "tsx scripts/try-run.ts",
     "migrate": "tsx scripts/migrate.ts",
-    "seed-demo": "tsx scripts/seed-demo.ts"
+    "seed-demo": "tsx scripts/seed-demo.ts",
+    "full-run": "tsx --env-file=.env.local scripts/full-run.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.0",

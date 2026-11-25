@@ -91,3 +91,17 @@ describe("dedupeCompanies", () => {
     expect(r.extraDomains.get("a")).toEqual(["acmecomfort.com"]);
   });
 });
+
+describe("siteNamesCompany", () => {
+  it("accepts a homepage that names the company, ignoring generic words", async () => {
+    const { siteNamesCompany } = await import("@/lib/text");
+    expect(siteNamesCompany("Martin Bros. Distributing Co. | Foodservice since 1951", "Martin Bros. Dist.")).toBe(true);
+    expect(siteNamesCompany("Welcome to Kahn Mechanical Contractors", "Kahn Mechanical")).toBe(true);
+    expect(siteNamesCompany("Greco and Sons - Italian food distributor", "Greco & Sons")).toBe(true);
+  });
+  it("rejects a guessed or directory site that does not name the company", async () => {
+    const { siteNamesCompany } = await import("@/lib/text");
+    expect(siteNamesCompany("Couple - The dating app that learns who you are", "Cougle Commission Company")).toBe(false);
+    expect(siteNamesCompany("Buy Local Nebraska: find farms and food near you", "Lone Tree Foods")).toBe(false);
+  });
+});
