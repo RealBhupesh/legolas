@@ -1,4 +1,5 @@
 import { ExtractionError, type CallContext } from "./ai/client";
+import { estimateInMetric, findMarketEstimate } from "./market/size";
 import { discover, extractFacts, gatherCompany, sanitizePageText } from "./ai/stages";
 import { LIMITS, RUNTIME } from "./config";
 import { dedupeCompanies, type DedupeCompany } from "./dedupe";
@@ -254,7 +255,10 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
       extraFlags.push("website unconfirmed (own site not fetched)");
     }
     if (![...ev.pages.values()].some((pg) => pg.text_status === "ok")) extraFlags.push("thin evidence");
+    const found = await findMarketEstimate(db, c);
+    const estimate = found ? estimateInMetric(found, criteria.size_metric, benchmark) : null;
     const s = scoreCompany({
+      estimate,
       company: { id: c.company_id, display_name: c.display_name, aliases: c.aliases ?? [], primary_domain: c.primary_domain },
       facts: ev.facts,
       financial,

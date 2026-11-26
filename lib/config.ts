@@ -104,7 +104,7 @@ export const LIMITS = {
 };
 
 export const WEIGHTS = {
-  size: { max: 35, confirmed: 35, weak: 15, modeled: 12, thirdParty: 10 },
+  size: { max: 35, confirmed: 35, weak: 15, modeled: 12, thirdParty: 10, estimated: 6 },
   industry: { max: 25, match: 25, adjacent: 12 },
   location: { max: 15, hq: 15, operating: 8 },
   evidence: { max: 15, byDomains: [0, 4, 9, 15] as const },

@@ -19,6 +19,10 @@ export async function GET(req: NextRequest) {
     website: website === "yes" || website === "no" ? website : "",
     kind: kind === "business" || kind === "sole" ? kind : "",
     formedBefore: Number(p.get("formed_before")) || null,
+    revenueMin: Number(p.get("revenue_min")) > 0 ? Number(p.get("revenue_min")) * 1e6 : null,
+    revenueMax: Number(p.get("revenue_max")) > 0 ? Number(p.get("revenue_max")) * 1e6 : null,
+    sizeBasis: p.get("size") === "ppp" || p.get("size") === "any" ? (p.get("size") as "ppp" | "any") : "",
+    sort: p.get("sort") === "size" ? "size" : "licenses",
     page: Number(p.get("page")) || 1,
   });
   const jobs = await db.query(

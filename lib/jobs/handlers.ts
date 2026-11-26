@@ -1,6 +1,8 @@
 import type { Db } from "../db";
 import * as repo from "../db/repo";
 import { importTexasHvac } from "../market/import";
+import { importPpp, relinkPpp } from "../market/ppp";
+import { computeSizeEstimates } from "../market/size";
 import { findWebsite, nextCompaniesNeedingWebsite, saveWebsiteDecision } from "../market/websites";
 import { LimitError } from "../limits";
 import { audit } from "../users";
@@ -17,7 +19,13 @@ export interface FollowUp {
   delayMs?: number;
 }
 
-export type JobKind = "run.discover" | "run.step" | "market.import_tx_hvac" | "market.find_websites";
+export type JobKind =
+  | "run.discover"
+  | "run.step"
+  | "market.import_tx_hvac"
+  | "market.find_websites"
+  | "market.import_ppp"
+  | "market.estimate_sizes";
 
 export class RetryableJobError extends Error {}
 
@@ -56,6 +64,25 @@ export const HANDLERS: Record<JobKind, (db: Db, payload: Record<string, unknown>
   async "market.import_tx_hvac"(db) {
     const stats = await importTexasHvac(db, log);
     await audit(db, null, "market.import", { type: "market", id: "tx-hvac" }, { ...stats });
+    // New or renamed companies: re-link stored PPP loans and refresh size estimates.
+    return [{ kind: "market.estimate_sizes", payload: {} }];
+  },
+
+  /**
+   * Stream SBA's public PPP loan files (about 5 GB, 13 files), keep Texas HVAC loans, link them
+   * to companies and refresh size estimates. Only the kept loans are stored.
+   */
+  async "market.import_ppp"(db) {
+    const stats = await importPpp(db, log);
+    await audit(db, null, "market.import_ppp", { type: "market", id: "tx-hvac" }, { ...stats });
+    return [{ kind: "market.estimate_sizes", payload: { relinked: true } }];
+  },
+
+  /** Re-link stored PPP loans (free, no download) and recompute every size estimate. */
+  async "market.estimate_sizes"(db, payload) {
+    if (!payload.relinked) await relinkPpp(db, log);
+    const stats = await computeSizeEstimates(db, log);
+    await audit(db, null, "market.estimate_sizes", { type: "market", id: "tx-hvac" }, { ...stats, model: stats.model ? { ...stats.model } : null });
     return [];
   },
 

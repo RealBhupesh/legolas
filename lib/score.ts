@@ -7,6 +7,7 @@ import type {
   CompanyFact,
   CompanyIdentity,
   Criteria,
+  EstimatedSize,
   FinancialFact,
   MissingItem,
   OwnershipType,
@@ -70,9 +71,10 @@ interface SizeOutcome {
   link: string | null;
   currentOutOfRange: FinancialFact | null;
   flags: string[];
+  estimate?: "overlaps" | "outside";
 }
 
-function scoreSize(financial: FinancialFact[], c: Criteria): SizeOutcome {
+function scoreSize(financial: FinancialFact[], c: Criteria, estimate: EstimatedSize | null = null): SizeOutcome {
   const flags: string[] = [];
   const metric = METRIC_LABEL[c.size_metric];
   const verified = financial.filter((f) => f.verification_status === "source_states");
@@ -153,6 +155,31 @@ function scoreSize(financial: FinancialFact[], c: Criteria): SizeOutcome {
 
   const currentOut = matching.find((f) => isReported(f) && !f.source_type_from_model && isCurrentPeriod(f) && !overlaps(f, c));
 
+  // Estimated tier: only when nothing found on the web counts, and never against a current reported figure.
+  const est = estimate && estimate.metric === c.size_metric && estimate.currency === c.currency ? estimate : null;
+  if (est && !currentOut) {
+    const range = formatRange(est.low, est.high, est.currency);
+    if (est.high >= rangeOf(c).min && est.low <= rangeOf(c).max) {
+      flags.push("estimated");
+      return {
+        points: WEIGHTS.size.estimated,
+        reason: `Size ${WEIGHTS.size.estimated} of ${WEIGHTS.size.max}: estimated ${metric} ${range} (${est.method}; ${est.basis}) overlaps the target. An estimate, not a reported figure.`,
+        link: null,
+        currentOutOfRange: null,
+        flags,
+        estimate: "overlaps",
+      };
+    }
+    return {
+      points: 0,
+      reason: `Size 0 of ${WEIGHTS.size.max}: no ${metric} figure found; estimated ${metric} ${range} (${est.method}; ${est.basis}) is outside the target.`,
+      link: null,
+      currentOutOfRange: null,
+      flags: [...flags, "estimate_outside"],
+      estimate: "outside",
+    };
+  }
+
   // Explain the zero.
   let reason = `Size 0 of ${WEIGHTS.size.max}: no ${metric} figure found.`;
   let link: string | null = null;
@@ -203,6 +230,8 @@ export interface ScoreInput {
   criteria: Criteria;
   /** Flags from dedupe, e.g. "possible duplicate of X". */
   extraFlags?: string[];
+  /** Size estimate from the market data, in the thesis metric. */
+  estimate?: EstimatedSize | null;
 }
 
 function verifiedFacts(facts: CompanyFact[], field: CompanyFact["field"]): CompanyFact[] {
@@ -222,7 +251,7 @@ export function scoreCompany(input: ScoreInput): ScoreResult {
   const flags = new Set<string>(input.extraFlags ?? []);
 
   // Size
-  const size = scoreSize(financial, c);
+  const size = scoreSize(financial, c, input.estimate ?? null);
   size.flags.forEach((f) => flags.add(f));
   parts.push({ key: "size", label: "Size fit", points: size.points, max: WEIGHTS.size.max, reason: size.reason, link: size.link });
 
@@ -358,9 +387,17 @@ export function scoreCompany(input: ScoreInput): ScoreResult {
   } else if (size.points === WEIGHTS.size.modeled || size.points === WEIGHTS.size.thirdParty) {
     group = "possible";
     groupReason = "Modeled or third-party range overlaps target.";
+  } else if (size.estimate === "overlaps") {
+    group = "possible";
+    groupReason = "Estimated size overlaps target; no reported figure.";
   } else {
     group = "needs_checking";
-    groupReason = size.points === WEIGHTS.size.weak ? "In-range figure is not current or not clean." : `No current ${METRIC_LABEL[c.size_metric]} figure found.`;
+    groupReason =
+      size.points === WEIGHTS.size.weak
+        ? "In-range figure is not current or not clean."
+        : size.estimate === "outside"
+          ? `No current ${METRIC_LABEL[c.size_metric]} figure found; the estimate falls outside the target.`
+          : `No current ${METRIC_LABEL[c.size_metric]} figure found.`;
   }
 
   return { group, total, parts, missing, flags: [...flags], group_reason: groupReason };
@@ -388,7 +425,7 @@ export const GROUP_ORDER: ResultGroup[] = ["confirmed", "possible", "needs_check
 
 export const GROUP_LABEL: Record<ResultGroup, string> = {
   confirmed: "Confirmed match: reported figure in range",
-  possible: "Possible match: modeled range overlaps target",
+  possible: "Possible match: modeled or estimated range overlaps target",
   needs_checking: "Needs checking",
   outside: "Outside criteria",
 };

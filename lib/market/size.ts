@@ -1,0 +1,443 @@
+import { createHash } from "node:crypto";
+import { newId, type Db } from "../db";
+import { normalizeName } from "../text";
+import type { EstimatedSize, MarginBenchmark } from "../types";
+import { distinctiveName, TX_HVAC } from "./import";
+import { PPP_SOURCE, type PppLoan } from "./ppp";
+
+/**
+ * Size estimates for market companies. Two methods, both shown as a range with the method beside it:
+ *
+ *  - "ppp": the company's own PPP loan. Loans were 2.5 × average monthly payroll, so
+ *    payroll ≈ loan × 12 / 2.5. Revenue = payroll ÷ the industry's payroll share of revenue.
+ *    It describes 2019–20, not today.
+ *  - "model": for companies without a loan, a small regression from public-record signals
+ *    (licenses, firm age, entity type, website) fitted on the companies that have one, and
+ *    checked on a held-back fifth of them. If it does not reach the plan's bar (70% within ±50%),
+ *    no model estimates are stored: a model that cannot beat its check should not print numbers.
+ *    The check's result is always recorded in size_models.
+ *
+ * Estimates are never facts: they live in their own table and their own scoring tier.
+ */
+
+/** Industry benchmark for NAICS 238220 (plumbing, heating and air-conditioning contractors). */
+export const SIZE_BENCHMARK = {
+  /** Payroll as a share of revenue: about $298B receipts (2022) against $84–90B payroll. */
+  payrollShareLow: 0.25,
+  payrollShareHigh: 0.35,
+  /** Revenue per employee: $298B ÷ 1.18M employees ≈ $253k (2022). */
+  revenuePerEmployeeLow: 200_000,
+  revenuePerEmployeeHigh: 300_000,
+  source: "U.S. Census Bureau, NAICS 238220: 2022 Economic Census receipts and employees; 2023 County Business Patterns payroll",
+  source_url: "https://data.census.gov/profile/238220_-_Plumbing,_heating,_and_air-conditioning_contractors?g=010XX00US&codeset=naics%7E238220",
+};
+export const PPP_PAYROLL_MULTIPLE = 12 / 2.5;
+/** Self-employed (Schedule C) first-draw maximum: $100k ÷ 12 × 2.5. */
+const SCHEDULE_C_CAP = 20_833;
+/** Payroll above $100k per employee was not counted. */
+const PER_EMPLOYEE_CAP = 100_000;
+/** The plan's exit check: 70% of held-back estimates within ±50%. */
+export const PASS_SHARE = 0.7;
+
+export type SizeMethod = "ppp" | "model";
+export type SizeConfidence = "payroll record" | "model checked" | "low confidence";
+
+export interface SizeEstimate {
+  company_id: string;
+  method: SizeMethod;
+  confidence: SizeConfidence;
+  revenue_low: number;
+  revenue_high: number;
+  payroll: number | null;
+  employees: number | null;
+  basis_year: number | null;
+  detail: Record<string, unknown>;
+}
+
+const num = (s: string | undefined) => {
+  const v = Number(String(s ?? "").replace(/[$,]/g, ""));
+  return Number.isFinite(v) ? v : 0;
+};
+const round = (v: number, to = 1000) => Math.round(v / to) * to;
+
+/** Estimate from the company's own PPP loans, or null if none is usable. */
+export function pppEstimate(companyId: string, loans: PppLoan[]): SizeEstimate | null {
+  const usable = loans
+    .map((l) => ({ l, amount: Math.max(num(l.InitialApprovalAmount), num(l.CurrentApprovalAmount)) }))
+    .filter((x) => x.amount >= 1000);
+  if (!usable.length) return null;
+  // First-draw loans (2019 payroll for most borrowers) are preferred; then the larger loan.
+  usable.sort((a, b) => Number(b.l.ProcessingMethod === "PPP") - Number(a.l.ProcessingMethod === "PPP") || b.amount - a.amount);
+  const { l, amount } = usable[0];
+  const payroll = Math.round(amount * PPP_PAYROLL_MULTIPLE);
+  const jobs = Math.round(num(l.JobsReported)) || null;
+  const flags: string[] = [];
+  if (amount >= 20_000 && amount <= SCHEDULE_C_CAP + 1 && (jobs ?? 1) <= 1) flags.push("at the self-employed loan cap: payroll at least this");
+  if (jobs && payroll / jobs >= PER_EMPLOYEE_CAP * 0.99) flags.push("at the $100k-per-employee cap: payroll at least this");
+  const b = SIZE_BENCHMARK;
+  let low = round(payroll / b.payrollShareHigh);
+  let high = round(payroll / b.payrollShareLow);
+  let crossCheck: string | null = null;
+  if (jobs) {
+    const jl = jobs * b.revenuePerEmployeeLow;
+    const jh = jobs * b.revenuePerEmployeeHigh;
+    const agree = jh >= low && jl <= high;
+    crossCheck = `${jobs} reported jobs × $${b.revenuePerEmployeeLow / 1000}k–$${b.revenuePerEmployeeHigh / 1000}k per employee = $${(jl / 1e6).toFixed(1)}M–$${(jh / 1e6).toFixed(1)}M (${agree ? "agrees" : "disagrees"} with payroll)`;
+    if (!agree) {
+      // The loan was computed from payroll documents; the job count was self-reported. Within 3×
+      // neither can be preferred, so the range spans both. Beyond that the job count is not used.
+      const gap = Math.sqrt(jl * jh) / Math.sqrt(low * high);
+      if (gap <= 3 && gap >= 1 / 3) {
+        flags.push("headcount and payroll disagree, so the range spans both methods");
+        low = Math.min(low, round(jl));
+        high = Math.max(high, round(jh));
+      } else {
+        flags.push("reported headcount is inconsistent with payroll (more than 3× apart), so it is not used");
+      }
+    }
+  }
+  const year = Number(l.DateApproved.slice(-4)) || null;
+  return {
+    company_id: companyId,
+    method: "ppp",
+    confidence: "payroll record",
+    revenue_low: low,
+    revenue_high: high,
+    payroll,
+    employees: jobs,
+    basis_year: year,
+    detail: {
+      formula: `PPP loan $${Math.round(amount).toLocaleString("en-US")} × 12 ÷ 2.5 = payroll $${payroll.toLocaleString("en-US")}; ÷ payroll share ${b.payrollShareLow * 100}–${b.payrollShareHigh * 100}% of revenue`,
+      loan: {
+        number: l.LoanNumber,
+        approved: l.DateApproved,
+        draw: l.ProcessingMethod === "PPS" ? "second" : "first",
+        amount,
+        jobs_reported: jobs,
+        borrower: l.BorrowerName,
+        address: [l.BorrowerAddress, l.BorrowerCity, l.BorrowerZip].filter(Boolean).join(", "),
+        naics: l.NAICSCode,
+        business_type: l.BusinessType,
+      },
+      other_loans: loans.length - 1,
+      flags,
+      cross_check: crossCheck,
+      benchmark: { source: b.source, source_url: b.source_url },
+      caution: "Describes payroll in 2019–20. Not a current figure.",
+    },
+  };
+}
+
+/** The public-record signals the model uses. */
+export interface SizeSignals {
+  id: string;
+  licenses: number;
+  class_a: boolean;
+  holders: number;
+  formed_on: string | null;
+  entity_type: string | null;
+  has_website: boolean;
+  sole_proprietor: boolean;
+}
+
+export const FEATURE_NAMES = ["intercept", "log licenses", "class A license", "log license holders", "registry date known", "age (decades, at 2020)", "LLC", "corporation", "other registered entity", "website found"];
+
+export function features(s: SizeSignals): number[] {
+  const age = s.formed_on ? Math.max(0, 2020 - Number(s.formed_on.slice(0, 4))) / 10 : 0;
+  const et = s.entity_type;
+  return [
+    1,
+    Math.log(Math.max(1, s.licenses)),
+    s.class_a ? 1 : 0,
+    Math.log(Math.max(1, s.holders)),
+    s.formed_on ? 1 : 0,
+    age,
+    et === "CL" ? 1 : 0,
+    et === "CT" ? 1 : 0,
+    et && et !== "CL" && et !== "CT" ? 1 : 0,
+    s.has_website ? 1 : 0,
+  ];
+}
+
+/** Ridge least squares by normal equations (10 features: tiny). */
+export function fitRidge(X: number[][], y: number[], lambda = 1): number[] {
+  const k = X[0].length;
+  const A = Array.from({ length: k }, (_, i) => Array.from({ length: k + 1 }, (_, j) => (i === j && i > 0 ? lambda : 0)));
+  for (let r = 0; r < X.length; r++) {
+    for (let i = 0; i < k; i++) {
+      for (let j = 0; j < k; j++) A[i][j] += X[r][i] * X[r][j];
+      A[i][k] += X[r][i] * y[r];
+    }
+  }
+  for (let c = 0; c < k; c++) {
+    let p = c;
+    for (let r = c + 1; r < k; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r;
+    [A[c], A[p]] = [A[p], A[c]];
+    if (Math.abs(A[c][c]) < 1e-12) continue;
+    for (let r = 0; r < k; r++) {
+      if (r === c) continue;
+      const f = A[r][c] / A[c][c];
+      for (let j = c; j <= k; j++) A[r][j] -= f * A[c][j];
+    }
+  }
+  return A.map((row, i) => (Math.abs(row[i]) < 1e-12 ? 0 : row[k] / row[i]));
+}
+
+const dot = (a: number[], b: number[]) => a.reduce((s, v, i) => s + v * b[i], 0);
+function quantile(xs: number[], q: number): number {
+  const s = [...xs].sort((a, b) => a - b);
+  if (!s.length) return 0;
+  const pos = (s.length - 1) * q;
+  const lo = Math.floor(pos);
+  return s[lo] + (s[Math.min(lo + 1, s.length - 1)] - s[lo]) * (pos - lo);
+}
+
+/** Deterministic one-in-five hold-out, so the check is repeatable. */
+export function heldOut(id: string): boolean {
+  return createHash("sha256").update(id).digest()[0] % 5 === 0;
+}
+
+export interface ModelFit {
+  coef: number[];
+  residualLow: number;
+  residualHigh: number;
+  nTrain: number;
+  nTest: number;
+  within50: number;
+  baselineWithin50: number;
+  coverage: number;
+  passed: boolean;
+}
+
+/**
+ * Fit log(payroll) on the training four-fifths, measure on the held-back fifth: the share whose
+ * estimated payroll is within ±50% of the PPP payroll, against a baseline that guesses the
+ * median for everyone. The range is the training residuals' 20th–80th percentile.
+ */
+export function fitAndCheck(rows: Array<{ signals: SizeSignals; payroll: number }>): ModelFit | null {
+  const train = rows.filter((r) => !heldOut(r.signals.id));
+  const test = rows.filter((r) => heldOut(r.signals.id));
+  if (train.length < 30 || test.length < 10) return null;
+  const X = train.map((r) => features(r.signals));
+  const y = train.map((r) => Math.log(r.payroll));
+  const coef = fitRidge(X, y);
+  const resid = train.map((r, i) => y[i] - dot(coef, X[i]));
+  const rl = quantile(resid, 0.2);
+  const rh = quantile(resid, 0.8);
+  const median = Math.exp(quantile(y, 0.5));
+  let within = 0;
+  let base = 0;
+  let cover = 0;
+  for (const r of test) {
+    const p = dot(coef, features(r.signals));
+    const est = Math.exp(p);
+    if (Math.abs(est / r.payroll - 1) <= 0.5) within++;
+    if (Math.abs(median / r.payroll - 1) <= 0.5) base++;
+    if (r.payroll >= Math.exp(p + rl) && r.payroll <= Math.exp(p + rh)) cover++;
+  }
+  const within50 = within / test.length;
+  return {
+    coef,
+    residualLow: rl,
+    residualHigh: rh,
+    nTrain: train.length,
+    nTest: test.length,
+    within50,
+    baselineWithin50: base / test.length,
+    coverage: cover / test.length,
+    passed: within50 >= PASS_SHARE,
+  };
+}
+
+export function modelEstimate(s: SizeSignals, fit: ModelFit): SizeEstimate {
+  const p = dot(fit.coef, features(s));
+  const payLow = Math.exp(p + fit.residualLow);
+  const payHigh = Math.exp(p + fit.residualHigh);
+  const b = SIZE_BENCHMARK;
+  return {
+    company_id: s.id,
+    method: "model",
+    confidence: fit.passed ? "model checked" : "low confidence",
+    revenue_low: round(payLow / b.payrollShareHigh),
+    revenue_high: round(payHigh / b.payrollShareLow),
+    payroll: Math.round(Math.exp(p)),
+    employees: null,
+    basis_year: 2020,
+    detail: {
+      formula: `Payroll predicted from licenses, age, entity type and website (fitted on ${fit.nTrain} Texas HVAC firms with PPP loans); ÷ payroll share ${b.payrollShareLow * 100}–${b.payrollShareHigh * 100}% of revenue`,
+      inputs: { licenses: s.licenses, class_a: s.class_a, holders: s.holders, formed_on: s.formed_on, entity_type: s.entity_type, website: s.has_website },
+      check: `${Math.round(fit.within50 * 100)}% of ${fit.nTest} held-back firms within ±50% (guessing the median: ${Math.round(fit.baselineWithin50 * 100)}%)`,
+      benchmark: { source: b.source, source_url: b.source_url },
+      caution: fit.passed ? "Statistical estimate, not a reported figure." : "Low confidence: the model failed its held-back check. Do not rely on it.",
+    },
+  };
+}
+
+export interface SizeStats {
+  companies: number;
+  ppp: number;
+  modeled: number;
+  skipped_sole_proprietors: number;
+  model: Omit<ModelFit, "coef"> | null;
+}
+
+export async function computeSizeEstimates(db: Db, log: (l: string) => void = () => {}): Promise<SizeStats> {
+  const cos = await db.query<{
+    id: string;
+    identity_keys: Record<string, unknown>;
+    formed_on: string | Date | null;
+    entity_type: string | null;
+    primary_domain: string | null;
+  }>(
+    `SELECT c.id, c.identity_keys, c.formed_on, c.entity_type, c.primary_domain FROM companies c
+     JOIN market_members m ON m.company_id=c.id AND m.market=$1`,
+    [TX_HVAC],
+  );
+  const loans = await db.query<{ company_id: string; data: PppLoan }>(
+    `SELECT cs.company_id, r.data FROM company_sources cs
+     JOIN LATERAL (SELECT data FROM source_records sr WHERE sr.source=cs.source AND sr.external_id=cs.external_id ORDER BY fetched_at DESC LIMIT 1) r ON true
+     WHERE cs.source=$1`,
+    [PPP_SOURCE],
+  );
+  const loansBy = new Map<string, PppLoan[]>();
+  for (const r of loans.rows) loansBy.set(r.company_id, [...(loansBy.get(r.company_id) ?? []), r.data]);
+
+  const signals = cos.rows.map((c): SizeSignals => {
+    const k = c.identity_keys ?? {};
+    const formed = c.formed_on instanceof Date ? c.formed_on.toISOString().slice(0, 10) : c.formed_on;
+    return {
+      id: c.id,
+      licenses: Array.isArray(k.tx_ac_licenses) ? k.tx_ac_licenses.length : 1,
+      class_a: Array.isArray(k.tx_ac_classes) && (k.tx_ac_classes as string[]).includes("A"),
+      holders: Array.isArray(k.tx_ac_license_holders) ? k.tx_ac_license_holders.length : 1,
+      formed_on: formed ?? null,
+      entity_type: c.entity_type,
+      has_website: !!c.primary_domain,
+      sole_proprietor: k.sole_proprietor === true,
+    };
+  });
+
+  const estimates: SizeEstimate[] = [];
+  const training: Array<{ signals: SizeSignals; payroll: number }> = [];
+  for (const s of signals) {
+    const e = pppEstimate(s.id, loansBy.get(s.id) ?? []);
+    if (!e) continue;
+    estimates.push(e);
+    const floor = ((e.detail.flags as string[]) ?? []).some((f) => f.includes("at least"));
+    if (!floor && !s.sole_proprietor && e.payroll) training.push({ signals: s, payroll: e.payroll });
+  }
+  const fit = fitAndCheck(training);
+  if (fit) {
+    log(
+      `size model: ${Math.round(fit.within50 * 100)}% of ${fit.nTest} held-back firms within ±50% (median guess ${Math.round(fit.baselineWithin50 * 100)}%), range covers ${Math.round(fit.coverage * 100)}%`,
+    );
+  } else log(`size model: not enough firms with PPP loans to fit (${training.length})`);
+  const have = new Set(estimates.map((e) => e.company_id));
+  let sole = 0;
+  if (fit?.passed) {
+    for (const s of signals) {
+      if (have.has(s.id)) continue;
+      if (s.sole_proprietor) {
+        sole++;
+        continue;
+      }
+      estimates.push(modelEstimate(s, fit));
+    }
+  }
+
+  await db.query(`DELETE FROM size_estimates WHERE company_id IN (SELECT company_id FROM market_members WHERE market=$1)`, [TX_HVAC]);
+  for (let i = 0; i < estimates.length; i += 300) {
+    const chunk = estimates.slice(i, i + 300);
+    const params: unknown[] = [];
+    const values = chunk.map((e, j) => {
+      params.push(e.company_id, e.method, e.confidence, e.revenue_low, e.revenue_high, e.payroll, e.employees, e.basis_year, JSON.stringify(e.detail));
+      const b = j * 9;
+      return `(${Array.from({ length: 9 }, (_, n) => `$${b + n + 1}`).join(",")})`;
+    });
+    await db.query(
+      `INSERT INTO size_estimates (company_id, method, confidence, revenue_low, revenue_high, payroll, employees, basis_year, detail) VALUES ${values.join(",")}`,
+      params,
+    );
+  }
+  if (fit) {
+    const { coef, ...rest } = fit;
+    await db.query(
+      `INSERT INTO size_models (id, market, n_train, n_test, within_50, baseline_within_50, range_coverage, passed, detail) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [newId("sm_"), TX_HVAC, fit.nTrain, fit.nTest, fit.within50, fit.baselineWithin50, fit.coverage, fit.passed, JSON.stringify({ ...rest, coefficients: Object.fromEntries(FEATURE_NAMES.map((n, i) => [n, coef[i]])) })],
+    );
+  }
+  const stats: SizeStats = {
+    companies: signals.length,
+    ppp: estimates.filter((e) => e.method === "ppp").length,
+    modeled: estimates.filter((e) => e.method === "model").length,
+    skipped_sole_proprietors: sole,
+    model: fit ? (({ coef: _c, ...r }) => r)(fit) : null,
+  };
+  log(`size estimates done: ${JSON.stringify({ ...stats, model: undefined })}`);
+  return stats;
+}
+
+interface EstimateRow {
+  company_id: string;
+  method: SizeMethod;
+  confidence: SizeConfidence;
+  revenue_low: number;
+  revenue_high: number;
+  basis_year: number | null;
+}
+
+/**
+ * Find the market estimate for a company found by a run: the same record, the same website, or
+ * a distinctive name held by exactly one market company. Low-confidence estimates are ignored.
+ */
+export async function findMarketEstimate(
+  db: Db,
+  c: { company_id: string; display_name: string; primary_domain: string | null },
+): Promise<{ row: EstimateRow; basis: string } | null> {
+  const cols = "e.company_id, e.method, e.confidence, e.revenue_low, e.revenue_high, e.basis_year";
+  const usable = "e.confidence <> 'low confidence'";
+  const own = await db.query<EstimateRow>(`SELECT ${cols} FROM size_estimates e WHERE e.company_id=$1 AND ${usable}`, [c.company_id]);
+  if (own.rows[0]) return { row: own.rows[0], basis: "market record" };
+  if (c.primary_domain) {
+    const byDomain = await db.query<EstimateRow & { display_name: string }>(
+      `SELECT ${cols}, co.display_name FROM size_estimates e JOIN companies co ON co.id=e.company_id
+       WHERE co.primary_domain=$1 AND co.market_key IS NOT NULL AND ${usable} LIMIT 2`,
+      [c.primary_domain],
+    );
+    if (byDomain.rows.length === 1) return { row: byDomain.rows[0], basis: `same website as license record ${byDomain.rows[0].display_name}` };
+  }
+  const n = normalizeName(c.display_name);
+  if (!distinctiveName(n)) return null;
+  const byName = await db.query<EstimateRow & { display_name: string; county: string | null }>(
+    `SELECT ${cols}, co.display_name, co.county FROM companies co LEFT JOIN size_estimates e ON e.company_id=co.id
+     WHERE co.name_norm=$1 AND co.market_key IS NOT NULL LIMIT 2`,
+    [n],
+  );
+  const only = byName.rows.length === 1 ? byName.rows[0] : null;
+  if (!only?.method || only.confidence === "low confidence") return null;
+  return { row: only, basis: `same distinctive name as license record ${only.display_name}${only.county ? ` (${only.county} County)` : ""}` };
+}
+
+/** Express a market estimate in the thesis metric. EBITDA needs a sourced margin benchmark. */
+export function estimateInMetric(
+  found: { row: EstimateRow; basis: string },
+  metric: EstimatedSize["metric"],
+  benchmark: MarginBenchmark | null,
+): EstimatedSize | null {
+  const { row } = found;
+  const source = row.method === "ppp" ? `PPP loan payroll (${row.basis_year ?? "2020–21"} loan) ÷ industry payroll share` : "model from license and registry signals";
+  if (metric === "revenue") {
+    return { metric, low: row.revenue_low, high: row.revenue_high, currency: "USD", method: source, basis: found.basis };
+  }
+  if (metric === "ebitda" && benchmark?.source_url && benchmark.margin_low > 0 && benchmark.margin_high < 1) {
+    return {
+      metric,
+      low: Math.round(row.revenue_low * benchmark.margin_low),
+      high: Math.round(row.revenue_high * benchmark.margin_high),
+      currency: "USD",
+      method: `${source} × EBITDA margin ${(benchmark.margin_low * 100).toFixed(0)}–${(benchmark.margin_high * 100).toFixed(0)}%`,
+      basis: found.basis,
+    };
+  }
+  return null;
+}

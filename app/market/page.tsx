@@ -18,7 +18,26 @@ type Company = {
   classes: string[] | null;
   holders: string[] | null;
   sole_proprietor: boolean;
+  size_method: "ppp" | "model" | null;
+  size_confidence: string | null;
+  revenue_low: number | null;
+  revenue_high: number | null;
+  payroll: number | null;
+  employees: number | null;
+  basis_year: number | null;
+  size_detail: SizeDetail | null;
 };
+type SizeDetail = {
+  formula: string;
+  loan?: { number: string; approved: string; draw: string; amount: number; jobs_reported: number | null; borrower: string; address: string; naics: string };
+  other_loans?: number;
+  flags?: string[];
+  cross_check?: string | null;
+  check?: string;
+  caution: string;
+  benchmark: { source: string; source_url: string };
+};
+type SizeModel = { fitted_at: string; n_train: number; n_test: number; within_50: number; baseline_within_50: number; range_coverage: number; passed: boolean };
 type Stats = {
   companies: number;
   sole_proprietors: number;
@@ -29,13 +48,25 @@ type Stats = {
   multi_license: number;
   licenses: number;
   last_import: string | null;
+  with_ppp: number;
+  with_model: number;
+  size_model: SizeModel | null;
   counties: Array<{ county: string; n: number }>;
 };
 type Job = { kind: string; status: string; attempts: number; last_error: string | null; created_at: string; finished_at: string | null };
 type Data = { stats: Stats; total: number; page: number; page_size: number; companies: Company[]; jobs: Job[]; can_manage: boolean };
 
 const ENTITY: Record<string, string> = { CL: "LLC", CT: "Corporation", PL: "LP", CP: "Professional corp.", CF: "Foreign corp.", CI: "Foreign LLC", PF: "Foreign LP" };
-const JOB_LABEL: Record<string, string> = { "market.import_tx_hvac": "License and registry import", "market.find_websites": "Website search" };
+const JOB_LABEL: Record<string, string> = {
+  "market.import_tx_hvac": "License and registry import",
+  "market.find_websites": "Website search",
+  "market.import_ppp": "PPP loan download",
+  "market.estimate_sizes": "Size estimates",
+};
+
+function money(v: number) {
+  return v >= 1e6 ? `$${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : `$${Math.round(v / 1e3)}k`;
+}
 
 function pct(n: number, d: number) {
   return d ? `${Math.round((n / d) * 100)}%` : "0%";
@@ -53,7 +84,7 @@ export default function MarketPage() {
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [filters, setFilters] = useState({ q: "", county: "", website: "", kind: "business", formed_before: "", page: 1 });
+  const [filters, setFilters] = useState({ q: "", county: "", website: "", kind: "business", formed_before: "", revenue_min: "", revenue_max: "", size: "", sort: "licenses", page: 1 });
   const [batch, setBatch] = useState(25);
   const [open, setOpen] = useState<string | null>(null);
 
@@ -79,16 +110,25 @@ export default function MarketPage() {
     return () => clearInterval(t);
   }, [working, load]);
 
-  async function queue(path: "import" | "websites") {
+  async function queue(path: "import" | "websites" | "sizes", download = false) {
     setNotice(null);
     const r = await fetch(`/api/market/${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: path === "websites" ? JSON.stringify({ limit: batch }) : "{}",
+      body: path === "websites" ? JSON.stringify({ limit: batch }) : path === "sizes" ? JSON.stringify({ download }) : "{}",
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) setNotice(d.error ?? `That did not work (${r.status}).`);
-    else setNotice(path === "import" ? "Import queued. It takes a few minutes and costs nothing." : `Website search queued for ${batch} companies, at most $${d.max_search_usd.toFixed(2)} in search fees.`);
+    else
+      setNotice(
+        path === "import"
+          ? "Import queued. It takes a few minutes and costs nothing."
+          : path === "sizes"
+            ? download
+              ? "PPP download queued. It reads about 5 GB from SBA and takes 20–30 minutes. Free."
+              : "Size estimates queued. They take under a minute."
+            : `Website search queued for ${batch} companies, at most $${d.max_search_usd.toFixed(2)} in search fees.`,
+      );
     load();
   }
 
@@ -127,6 +167,14 @@ export default function MarketPage() {
             </label>
             <button className="btn btn-primary" onClick={() => queue("websites")} disabled={working || !s.companies}>
               Find websites
+            </button>
+            <button
+              className="btn"
+              onClick={() => queue("sizes", s.with_ppp === 0)}
+              disabled={working || !s.companies}
+              title={s.with_ppp === 0 ? "Streams SBA's public PPP loan files (about 5 GB) and keeps the Texas HVAC loans" : "Re-links stored PPP loans and refits the size model"}
+            >
+              {s.with_ppp === 0 ? "Load PPP size data" : "Recompute sizes"}
             </button>
           </div>
         )}
@@ -176,6 +224,20 @@ export default function MarketPage() {
           </div>
         </div>
       )}
+      {s.companies > 0 && (s.with_ppp > 0 || s.size_model) && (
+        <p className="muted mt-2 text-sm">
+          Size estimates: {s.with_ppp.toLocaleString()} companies from their own PPP loan (payroll in 2019–20)
+          {s.size_model && (
+            <>
+              . A model from license, age and registry signals put {pct(s.size_model.within_50 * s.size_model.n_test, s.size_model.n_test)} of{" "}
+              {s.size_model.n_test} held-back firms within ±50% (guessing the median: {pct(s.size_model.baseline_within_50 * s.size_model.n_test, s.size_model.n_test)}).{" "}
+              {s.size_model.passed
+                ? "It passed the 70% check."
+                : "It failed the 70% check, so it gives no estimates: license count, firm age and entity type do not predict payroll."}
+            </>
+          )}
+        </p>
+      )}
 
       <div className="mt-4 flex flex-wrap items-end gap-3 text-sm">
         <label className="block">
@@ -213,6 +275,29 @@ export default function MarketPage() {
           <span className="muted">Formed before</span>
           <input id="f-formed" className="input mt-1 block w-24" inputMode="numeric" placeholder="e.g. 2000" value={filters.formed_before} onChange={(e) => set("formed_before", e.target.value.replace(/\D/g, "").slice(0, 4))} />
         </label>
+        <fieldset className="block">
+          <legend className="muted">Estimated revenue, $M</legend>
+          <div className="mt-1 flex items-center gap-1">
+            <input id="f-rev-min" aria-label="Minimum estimated revenue in millions" className="input w-16" inputMode="decimal" placeholder="min" value={filters.revenue_min} onChange={(e) => set("revenue_min", e.target.value.replace(/[^\d.]/g, "").slice(0, 6))} />
+            <span className="muted">to</span>
+            <input id="f-rev-max" aria-label="Maximum estimated revenue in millions" className="input w-16" inputMode="decimal" placeholder="max" value={filters.revenue_max} onChange={(e) => set("revenue_max", e.target.value.replace(/[^\d.]/g, "").slice(0, 6))} />
+          </div>
+        </fieldset>
+        <label className="block">
+          <span className="muted">Size basis</span>
+          <select id="f-size" className="input mt-1 block" value={filters.size} onChange={(e) => set("size", e.target.value)}>
+            <option value="">Any</option>
+            <option value="ppp">Own PPP loan</option>
+            <option value="any">Any usable estimate</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="muted">Sort</span>
+          <select id="f-sort" className="input mt-1 block" value={filters.sort} onChange={(e) => set("sort", e.target.value)}>
+            <option value="licenses">Most licenses</option>
+            <option value="size">Largest estimate</option>
+          </select>
+        </label>
         <span className="muted ml-auto">{data.total.toLocaleString()} companies</span>
       </div>
 
@@ -236,6 +321,7 @@ export default function MarketPage() {
                 <th className="px-3 py-1.5 font-medium">Where</th>
                 <th className="px-3 py-1.5 font-medium">Licenses</th>
                 <th className="px-3 py-1.5 font-medium">Formed</th>
+                <th className="px-3 py-1.5 font-medium">Est. revenue</th>
                 <th className="px-3 py-1.5 font-medium">Website</th>
               </tr>
             </thead>
@@ -255,6 +341,19 @@ export default function MarketPage() {
                       {c.classes?.length ? <span className="muted"> · class {c.classes.join("/")}</span> : null}
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap">{c.formed_on ? c.formed_on.slice(0, 4) : <span className="muted">Unknown</span>}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      {c.revenue_low != null && c.revenue_high != null ? (
+                        <span className={c.size_confidence === "low confidence" ? "muted" : undefined}>
+                          {money(c.revenue_low)}–{money(c.revenue_high)}
+                          <span className="muted text-xs">
+                            {" "}
+                            {c.size_method === "ppp" ? `PPP ${c.basis_year ?? ""}` : c.size_confidence === "low confidence" ? "weak model" : "model"}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="muted">None</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2">
                       {c.website_url ? (
                         <a href={c.website_url} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>
@@ -269,7 +368,7 @@ export default function MarketPage() {
                   </tr>
                   {open === c.id && (
                     <tr className="align-top">
-                      <td colSpan={5} className="px-3 pb-3 text-sm">
+                      <td colSpan={6} className="px-3 pb-3 text-sm">
                         <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[max-content_1fr]">
                           <dt className="muted">License holders</dt>
                           <dd>{(c.holders ?? []).map(holderName).join(", ") || "Not listed"}</dd>
@@ -297,6 +396,29 @@ export default function MarketPage() {
                             <>
                               <dt className="muted">Website check</dt>
                               <dd>{c.website_basis}</dd>
+                            </>
+                          )}
+                          {c.size_detail && c.revenue_low != null && c.revenue_high != null && (
+                            <>
+                              <dt className="muted">Size estimate</dt>
+                              <dd>
+                                {money(c.revenue_low)}–{money(c.revenue_high)} revenue
+                                {c.employees ? `, ${c.employees} jobs reported` : ""}. {c.size_detail.caution}
+                                <span className="muted block">{c.size_detail.formula}.</span>
+                                {c.size_detail.loan && (
+                                  <span className="muted block">
+                                    SBA loan {c.size_detail.loan.number}, {c.size_detail.loan.draw} draw, approved {c.size_detail.loan.approved}, to {c.size_detail.loan.borrower} ({c.size_detail.loan.address}), NAICS{" "}
+                                    {c.size_detail.loan.naics}
+                                    {c.size_detail.other_loans ? `; ${c.size_detail.other_loans} other loan${c.size_detail.other_loans > 1 ? "s" : ""} on file` : ""}.
+                                  </span>
+                                )}
+                                {c.size_detail.cross_check && <span className="muted block">Check: {c.size_detail.cross_check}.</span>}
+                                {c.size_detail.check && <span className="muted block">Model check: {c.size_detail.check}.</span>}
+                                {!!c.size_detail.flags?.length && <span className="block">Note: {c.size_detail.flags.join("; ")}.</span>}
+                                <a className="block text-xs" href={c.size_detail.benchmark.source_url} target="_blank" rel="noreferrer noopener">
+                                  Industry ratios: {c.size_detail.benchmark.source}
+                                </a>
+                              </dd>
                             </>
                           )}
                         </dl>

@@ -149,6 +149,18 @@ export interface MarginBenchmark {
   entered_by: string;
 }
 
+/** A size estimate expressed in the thesis's metric. Never a fact: its own scoring tier. */
+export interface EstimatedSize {
+  metric: "revenue" | "ebitda" | "sde" | "net_income";
+  low: number;
+  high: number;
+  currency: string;
+  /** e.g. "PPP loan payroll (2019–20) ÷ industry payroll share" */
+  method: string;
+  /** How the run's company was linked to the market record. */
+  basis: string;
+}
+
 export type ResultGroup = "confirmed" | "possible" | "needs_checking" | "outside";
 
 export interface ScorePart {

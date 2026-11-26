@@ -7,6 +7,12 @@ export interface MarketFilters {
   website?: "yes" | "no" | "";
   kind?: "business" | "sole" | "";
   formedBefore?: number | null;
+  /** Estimated revenue range in dollars; a company matches when its estimate overlaps it. */
+  revenueMin?: number | null;
+  revenueMax?: number | null;
+  /** "ppp": only estimates from the company's own PPP loan; "any": any estimate shown as usable. */
+  sizeBasis?: "ppp" | "any" | "";
+  sort?: "licenses" | "size";
   page?: number;
 }
 
@@ -25,8 +31,11 @@ export async function marketStats(db: Db) {
             COUNT(*) FILTER (WHERE c.primary_domain IS NOT NULL)::int AS with_website,
             COUNT(*) FILTER (WHERE ${LICENSE_COUNT} > 1)::int AS multi_license,
             COALESCE(SUM(${LICENSE_COUNT}), 0)::int AS licenses,
-            (SELECT MAX(fetched_at) FROM source_records WHERE source = 'tx_tdlr_ac_contractor') AS last_import
-     FROM companies c JOIN market_members m ON m.company_id = c.id AND m.market = $1 AND m.active`,
+            (SELECT MAX(fetched_at) FROM source_records WHERE source = 'tx_tdlr_ac_contractor') AS last_import,
+            COUNT(e.company_id) FILTER (WHERE e.method = 'ppp')::int AS with_ppp,
+            COUNT(e.company_id) FILTER (WHERE e.method = 'model')::int AS with_model
+     FROM companies c JOIN market_members m ON m.company_id = c.id AND m.market = $1 AND m.active
+     LEFT JOIN size_estimates e ON e.company_id = c.id`,
     [TX_HVAC],
   );
   const counties = await db.query<{ county: string; n: number }>(
@@ -34,7 +43,11 @@ export async function marketStats(db: Db) {
      WHERE c.county IS NOT NULL GROUP BY c.county ORDER BY n DESC`,
     [TX_HVAC],
   );
-  return { ...r.rows[0], counties: counties.rows };
+  const model = await db.query(
+    `SELECT fitted_at, n_train, n_test, within_50, baseline_within_50, range_coverage, passed FROM size_models WHERE market=$1 ORDER BY fitted_at DESC LIMIT 1`,
+    [TX_HVAC],
+  );
+  return { ...r.rows[0], counties: counties.rows, size_model: model.rows[0] ?? null };
 }
 
 export async function marketCompanies(db: Db, f: MarketFilters) {
@@ -52,17 +65,30 @@ export async function marketCompanies(db: Db, f: MarketFilters) {
   if (f.kind === "business") where.push(`NOT ${SOLE}`);
   if (f.kind === "sole") where.push(SOLE);
   if (f.formedBefore) add("c.formed_on < $?::date", `${f.formedBefore}-01-01`);
+  // Size filters use only estimates worth acting on: PPP records, or a model that passed its check.
+  const usable = f.sizeBasis === "ppp" ? "e.method = 'ppp'" : "e.confidence <> 'low confidence'";
+  if (f.sizeBasis) where.push(usable);
+  if (f.revenueMin || f.revenueMax) where.push(usable);
+  if (f.revenueMin) add("e.revenue_high >= $?", f.revenueMin);
+  if (f.revenueMax) add("e.revenue_low <= $?", f.revenueMax);
   const page = Math.max(0, (f.page ?? 1) - 1);
   const whereSql = where.join(" AND ");
-  const total = await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM companies c JOIN market_members m ON m.company_id = c.id WHERE ${whereSql}`, params);
+  const from = "companies c JOIN market_members m ON m.company_id = c.id LEFT JOIN size_estimates e ON e.company_id = c.id";
+  const total = await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${from} WHERE ${whereSql}`, params);
+  const order =
+    f.sort === "size"
+      ? "sqrt(e.revenue_low * e.revenue_high) DESC NULLS LAST, c.display_name"
+      : `${LICENSE_COUNT} DESC, c.formed_on NULLS LAST, c.display_name`;
   const rows = await db.query(
     `SELECT c.id, c.display_name, c.county, c.hq_city, c.zip, c.formed_on, c.entity_type, c.naics, c.primary_domain, c.website_url,
             c.website_checked_at, c.website_match->>'basis' AS website_basis,
             c.identity_keys->'tx_ac_licenses' AS licenses, c.identity_keys->'tx_ac_classes' AS classes,
-            c.identity_keys->'tx_ac_license_holders' AS holders, ${SOLE} AS sole_proprietor
-     FROM companies c JOIN market_members m ON m.company_id = c.id
+            c.identity_keys->'tx_ac_license_holders' AS holders, ${SOLE} AS sole_proprietor,
+            e.method AS size_method, e.confidence AS size_confidence, e.revenue_low, e.revenue_high, e.payroll, e.employees,
+            e.basis_year, e.detail AS size_detail
+     FROM ${from}
      WHERE ${whereSql}
-     ORDER BY ${LICENSE_COUNT} DESC, c.formed_on NULLS LAST, c.display_name
+     ORDER BY ${order}
      LIMIT ${PAGE_SIZE} OFFSET ${page * PAGE_SIZE}`,
     params,
   );

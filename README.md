@@ -113,6 +113,23 @@ npm run market -- --websites 50    # one paid search per company, under the dail
 
 Set `SOCRATA_APP_TOKEN` (free from data.texas.gov) to avoid the portal's anonymous rate limits.
 
+### Size estimates
+
+Most of these firms publish no figures, so the Market page estimates size where public records allow, always as a range with its method beside it. An estimate is never a fact: it lives in `size_estimates`, never appears as "source states", and a verified reported figure always wins over it.
+
+- **Own PPP loan** (SBA's public loan-level file, data as of 30 September 2024). A 2020–21 loan was 2.5 × average monthly payroll, so payroll ≈ loan × 12 ÷ 2.5. Revenue = payroll ÷ 25–35%, the payroll share of revenue for NAICS 238220 (Census: about $298B receipts in 2022 against $84–90B payroll). Reported jobs × $200k–$300k revenue per employee is the cross-check. When the two methods are within 3× of each other, the range spans both. Beyond 3×, the self-reported job count is set aside and flagged. Loans at the $100k-per-employee or self-employed cap are flagged as floors. It describes 2019–20, not today.
+- **Linking loans**: exact normalized name in the same county, filed under a construction, repair or HVAC-wholesale industry code. A person-named firm or a loan in another county links only when the loan was filed as plumbing/HVAC (23822x) and the name is distinctive. SBA redacts individuals' names, so most one-person shops have no loan on file.
+- **Model** for firms without a loan: log payroll regressed on license count, class A, holders, registry date and age, entity type and website, fitted on four-fifths of the PPP firms and checked on the held-back fifth. It is used only if 70% of held-back estimates land within ±50%. On the first run it scored 26–29%, no better than guessing the median for everyone (27–29%). These signals do not predict size, so it produces no estimates. Each check is kept in `size_models`.
+
+In the fit score, an estimate in the thesis metric that overlaps the target is its own tier: 6 of 35 size points and **Possible match**, with the reason naming the method and how the run's company was linked (same record, same website, or a distinctive name held by one licensed company). An estimate outside the target earns 0 and leaves the company in Needs checking with that reason. EBITDA theses use an estimate only when `margin_benchmarks` has a sourced row for the industry.
+
+```bash
+npm run market -- --ppp      # free: streams SBA's 13 PPP files (about 5.2 GB, 20–25 minutes), keeps Texas HVAC loans, then estimates
+npm run market -- --sizes    # free: re-link stored loans and recompute estimates in seconds (also runs after every license import)
+```
+
+First results (26 November 2026): 11,468,210 loans scanned, 9,735 Texas HVAC loans kept, 2,195 linked to 1,711 companies. That's 9% of the 18,231 business-named firms. 703 of them have an estimate overlapping $2M–10M revenue. In a hand-checked sample of 30 links, three were wrong or doubtful: two common personal names filed under other trades, and a same-name repair shop in another city. The rules above now reject all three.
+
 ## Hosting
 
 The app is ready for a regular Postgres and separate worker processes. It hasn't been deployed yet. To host it:
@@ -138,6 +155,8 @@ Companies are permanent records shared by every run, matched on their own websit
 - Currency is USD only when the quote shows "$" on a US page. Other currencies are kept as written and never converted.
 - Entity matching is a heuristic. On the company's own domain it accepts quotes that don't name another business.
 - Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
+- Size estimates cover only the 9% of firms with a linked PPP loan, and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
+- Size estimates reach a run only when the run's company is a Texas license holder (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
 - There is no self-service password reset. An admin sets a new password (`PATCH /api/users/<id>`) or runs `npm run user:add`.
 
 ## Changes from PLAN.md

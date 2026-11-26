@@ -247,4 +247,31 @@ ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_match jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS companies_market_key ON companies (market_key) WHERE market_key IS NOT NULL;
 ALTER TABLE pages ALTER COLUMN run_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS pages_company_url ON pages (company_id, url, retrieved_at);
+
+-- Phase 2: size estimates. Never facts: a separate tier, always a range with its method.
+CREATE TABLE IF NOT EXISTS size_estimates (
+  company_id text PRIMARY KEY REFERENCES companies(id),
+  method text NOT NULL,
+  confidence text NOT NULL,
+  revenue_low double precision NOT NULL,
+  revenue_high double precision NOT NULL,
+  payroll double precision,
+  employees integer,
+  basis_year integer,
+  detail jsonb NOT NULL,
+  computed_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS size_estimates_revenue ON size_estimates (revenue_low, revenue_high);
+CREATE TABLE IF NOT EXISTS size_models (
+  id text PRIMARY KEY,
+  market text NOT NULL,
+  fitted_at timestamptz NOT NULL DEFAULT now(),
+  n_train integer NOT NULL,
+  n_test integer NOT NULL,
+  within_50 double precision NOT NULL,
+  baseline_within_50 double precision NOT NULL,
+  range_coverage double precision NOT NULL,
+  passed boolean NOT NULL,
+  detail jsonb NOT NULL
+);
 `;
