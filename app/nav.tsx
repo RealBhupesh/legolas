@@ -33,6 +33,7 @@ export function Nav() {
         <span className="font-semibold">Deal Discovery</span>
         <nav className="flex gap-1">
           {item("/", "Search")}
+          {item("/market", "Market")}
           {item("/shortlist", "Shortlist")}
           {me?.role === "admin" && item("/admin", "Admin")}
         </nav>

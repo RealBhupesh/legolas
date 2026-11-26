@@ -1,5 +1,9 @@
 import type { Db } from "../db";
 import * as repo from "../db/repo";
+import { importTexasHvac } from "../market/import";
+import { findWebsite, nextCompaniesNeedingWebsite, saveWebsiteDecision } from "../market/websites";
+import { LimitError } from "../limits";
+import { audit } from "../users";
 import { continueRun, discoverMore, type BatchOutcome } from "../pipeline";
 
 /**
@@ -13,7 +17,7 @@ export interface FollowUp {
   delayMs?: number;
 }
 
-export type JobKind = "run.discover" | "run.step";
+export type JobKind = "run.discover" | "run.step" | "market.import_tx_hvac" | "market.find_websites";
 
 export class RetryableJobError extends Error {}
 
@@ -45,7 +49,48 @@ async function withRunLease<T>(db: Db, runId: string, fn: () => Promise<T>): Pro
   }
 }
 
+const log = (line: string) => console.log(JSON.stringify({ at: new Date().toISOString(), src: "market", line }));
+
 export const HANDLERS: Record<JobKind, (db: Db, payload: Record<string, unknown>) => Promise<FollowUp[]>> = {
+  /** Load every current Texas A/C contractor license and join the Comptroller registry. */
+  async "market.import_tx_hvac"(db) {
+    const stats = await importTexasHvac(db, log);
+    await audit(db, null, "market.import", { type: "market", id: "tx-hvac" }, { ...stats });
+    return [];
+  },
+
+  /**
+   * Look for websites for the next companies without one. Stops early, without failing the job,
+   * when a spend or search limit is reached: the remaining companies stay unchecked.
+   */
+  async "market.find_websites"(db, payload) {
+    const limit = Math.max(1, Math.min(200, Number(payload.limit) || 25));
+    const companies = await nextCompaniesNeedingWebsite(db, limit);
+    let found = 0;
+    let checked = 0;
+    for (const c of companies) {
+      const ctx = { runId: null, deadline: Date.now() + 90_000, usage: repo.usageStore(db), log };
+      try {
+        const d = await findWebsite(ctx, db, c);
+        await saveWebsiteDecision(db, c.id, d);
+        checked++;
+        if (d.url) found++;
+      } catch (e) {
+        if (e instanceof LimitError) {
+          log(`website search stopped by a limit: ${e.message}`);
+          break;
+        }
+        // One bad page must not stop the batch: record the error on that company and move on.
+        const msg = ((e as Error)?.message ?? String(e)).slice(0, 300);
+        log(`website search error for ${c.display_name}: ${msg}`);
+        await saveWebsiteDecision(db, c.id, { url: null, basis: `error: ${msg}`, tried: [], query: "" });
+        checked++;
+      }
+    }
+    await audit(db, null, "market.find_websites", { type: "market", id: "tx-hvac" }, { checked, found, asked: limit });
+    return [];
+  },
+
   /** Search for candidates (first round, or "find more" after all candidates are checked). */
   async "run.discover"(db, payload) {
     const runId = runIdOf(payload);

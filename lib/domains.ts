@@ -70,6 +70,20 @@ const NON_IDENTITY_DOMAINS = new Set([
   "transworld.com",
   "murphybusiness.com",
   "tavily.com",
+  // Seen as false candidates in website searches: directories, review widgets, manufacturer dealer pages.
+  "procore.com",
+  "birdeye.com",
+  "carrier.com",
+  "trane.com",
+  "lennox.com",
+  "goodmanmfg.com",
+  "rheem.com",
+  "daikinac.com",
+  "ruud.com",
+  "yahoo.com",
+  "dandb.com",
+  "opengovus.com",
+  "bizprofile.net",
 ]);
 
 export const BROKER_DOMAINS = new Set([

@@ -95,6 +95,24 @@ No company reached Confirmed match: none of these small private firms publishes 
 
 A website only counts as a company's own domain if its homepage names the company. In testing, the candidate step guessed couple.com (a dating app) for a Chicago produce wholesaler. That pairing is now rejected and flagged, and the site's text no longer counts as company-reported.
 
+## The Texas HVAC market
+
+The **Market** page lists every company holding a current Texas A/C contractor license, so a search starts from the whole market instead of whatever a web search happens to return. It is built from free public data on data.texas.gov:
+
+1. **Licenses** (TDLR, dataset `7358-krk7`): every current A/C Contractor license, about 20,500. Each record names the license holder, the business, its county, the license class (A: unlimited, B: up to 25 tons) and the expiry. The public file has no addresses or phone numbers.
+2. **Companies**: licenses are grouped by normalized business name plus county, about 19,700 companies. Licenses filed under the holder's own name are marked as sole proprietors. About 1,400 licensees list no Texas county ("Out of state").
+3. **State registry** (Comptroller franchise taxpayers, dataset `9cir-efmm`): adds address, city, zip, Secretary of State charter date, entity type and sometimes a NAICS code. A registry record is linked only on an exact normalized name (legal suffixes ignored), in the same county. A different county is accepted only for a distinctive name that no other licensed business shares and only one taxpayer has. One registry record links to one company at most. Anything else stays unlinked. Many small HVAC shops are assumed names or sole proprietors that never file franchise tax, so most companies have no registry record.
+4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one only if it names the company, is about HVAC work and points to Texas. Each check's reason is stored and shown. Admins run it in batches from the Market page.
+
+Raw records go into `source_records`, append-only: a new row only when a record's content changes. A re-import therefore keeps history, such as a license changing holders, for change detection later. `company_sources` records which outside record belongs to which company and why.
+
+```bash
+npm run market -- --import         # free, about 4 minutes; same code as the Market page button
+npm run market -- --websites 50    # one paid search per company, under the daily caps
+```
+
+Set `SOCRATA_APP_TOKEN` (free from data.texas.gov) to avoid the portal's anonymous rate limits.
+
 ## Hosting
 
 The app is ready for a regular Postgres and separate worker processes. It hasn't been deployed yet. To host it:

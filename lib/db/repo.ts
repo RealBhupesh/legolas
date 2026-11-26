@@ -227,6 +227,12 @@ export async function updateCompanyProfile(db: Db, id: string, p: { aliases: str
 
 // ------------------------------------------------------------------ evidence
 
+/** Postgres text cannot hold NUL bytes, and other control characters are noise: drop them (keep tabs and newlines). */
+export function storableText(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+}
+
 /** Hash of the stored text, so later re-checks can tell whether a page changed. */
 export function contentHash(text: string): string {
   return createHash("sha256").update(text).digest("hex");
@@ -236,11 +242,11 @@ export function contentHash(text: string): string {
  * Pages are kept forever with their retrieval time: each fetch of a URL is a dated snapshot,
  * never an overwrite. That history is what weekly change detection (Phase 4) compares.
  */
-export async function savePage(db: Db, runId: string, companyId: string | null, p: Page) {
+export async function savePage(db: Db, runId: string | null, companyId: string | null, p: Page) {
   await db.query(
     `INSERT INTO pages (id, run_id, company_id, url, registrable_domain, content_type, text, text_status, retrieved_at, source_date, content_hash)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-    [p.id, runId, companyId, p.url, p.registrable_domain, p.content_type, p.text, p.text_status, p.retrieved_at, p.source_date, p.text ? contentHash(p.text) : null],
+    [p.id, runId, companyId, p.url, p.registrable_domain, p.content_type, storableText(p.text), p.text_status, p.retrieved_at, p.source_date, p.text ? contentHash(storableText(p.text)) : null],
   );
 }
 

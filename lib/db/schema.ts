@@ -201,5 +201,50 @@ ALTER TABLE companies ADD COLUMN IF NOT EXISTS first_seen_at timestamptz NOT NUL
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
 ALTER TABLE pages ADD COLUMN IF NOT EXISTS content_hash text;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS stop_requested boolean NOT NULL DEFAULT false;
+
+-- Phase 1: the whole market from public records.
+-- Raw records from outside sources, append-only: a new row only when a record's content changes,
+-- so history (for example a license changing hands) is kept for later change detection.
+CREATE TABLE IF NOT EXISTS source_records (
+  id text PRIMARY KEY,
+  source text NOT NULL,
+  external_id text NOT NULL,
+  fetched_at timestamptz NOT NULL DEFAULT now(),
+  content_hash text NOT NULL,
+  data jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS source_records_lookup ON source_records (source, external_id, fetched_at);
+
+-- Which company each outside record belongs to, and why.
+CREATE TABLE IF NOT EXISTS company_sources (
+  source text NOT NULL,
+  external_id text NOT NULL,
+  company_id text NOT NULL REFERENCES companies(id),
+  match_basis text NOT NULL,
+  linked_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source, external_id)
+);
+CREATE INDEX IF NOT EXISTS company_sources_company ON company_sources (company_id);
+
+CREATE TABLE IF NOT EXISTS market_members (
+  market text NOT NULL,
+  company_id text NOT NULL REFERENCES companies(id),
+  added_at timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  active boolean NOT NULL DEFAULT true,
+  PRIMARY KEY (market, company_id)
+);
+
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS county text;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS address text;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS zip text;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS formed_on date;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS entity_type text;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS naics text;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS market_key text;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_checked_at timestamptz;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_match jsonb;
+CREATE UNIQUE INDEX IF NOT EXISTS companies_market_key ON companies (market_key) WHERE market_key IS NOT NULL;
+ALTER TABLE pages ALTER COLUMN run_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS pages_company_url ON pages (company_id, url, retrieved_at);
 `;
