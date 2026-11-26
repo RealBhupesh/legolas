@@ -14,9 +14,10 @@ cp .env.example .env.local   # then fill in the values
 | `GROQ_API_KEY` | Groq key (console.groq.com/keys). Runs OpenAI's open-weight models `openai/gpt-oss-120b` (fact extraction) and `openai/gpt-oss-20b` (thesis, search queries, candidate list). |
 | `GROQ_TPM_LIMIT` | Your Groq key's tokens-per-minute limit (default 8000, the free tier). Each prompt is cut to fit it, and below 30,000 companies are processed one at a time. A higher tier lets the model read more of each page. |
 | `TAVILY_API_KEY` | Tavily key (app.tavily.com) for web search, plus extract as a fallback when a site blocks our fetcher. Free tier: 1,000 credits a month. |
-| `APP_PASSWORD` | Password for the login screen. |
+| `APP_PASSWORD` | Used once: while no accounts exist, signing in with any email and this password creates the first admin account. After that, people sign in with their own email and password. |
 | `SESSION_SECRET` | 32+ random characters used to sign session cookies. |
 | `DATABASE_URL` | Optional. If empty, an embedded Postgres (PGlite) is stored in `./.data/pglite`. Only one process can open PGlite at a time, so stop the server before running the CLI scripts. |
+| `WORKER_MODE` | Optional. `inline` runs the background worker inside the web server; `external` expects `npm run worker` as its own process. Default: `inline` with PGlite, `external` with `DATABASE_URL`. |
 | `*_LIMIT*` | Spend and search caps (defaults: $3 and 25 searches per run, $10 and 100 searches per day, 12 companies per run). A full 12-company run is roughly 16 searches (about $0.13 at pay-as-you-go) plus well under $0.10 of Groq tokens. |
 
 ```bash
@@ -26,7 +27,15 @@ npm run seed-demo      # a clearly labeled DEMO run from fixture pages, no API c
 npm run spike -- https://www.some-company.com "Some Company"   # compatibility spike, a few cents
 npm run try-run -- "US HVAC businesses, \$2M to \$10M EBITDA"  # one real batch from the CLI
 npm run full-run -- "Texas commercial landscaping, \$5M-20M revenue"  # every batch until done or a limit stops it
+npm run worker         # standalone background worker (needs DATABASE_URL)
+NEW_USER_PASSWORD='…' npm run user:add -- --email you@firm.com --role admin   # add an account from the CLI
 ```
+
+### Accounts
+
+The first sign-in creates the first admin (see `APP_PASSWORD`). Admins add teammates on the **Admin** page with a starting password of 12+ characters, set each person's role (Admin or Member) and can turn anyone's access off. A turned-off account is locked out on its next request, even with an open session. The app never lets you remove the last active admin. Passwords are stored as salted scrypt hashes.
+
+The Admin page also shows the activity log: sign-ins (including failed ones), runs started, stopped and continued, shortlist changes, exports and account changes, with who did each and when.
 
 ## How a run works
 
@@ -35,7 +44,11 @@ npm run full-run -- "Texas commercial landscaping, \$5M-20M revenue"  # every ba
 3. **Continue (next 3)**: for each company the **code** fetches the homepage and one about or contact page linked from it, runs one Tavily search for `"<name>" revenue OR EBITDA OR acquired`, and fetches the first result that names the company. If a site blocks the fetcher or returns almost no text, Tavily extract is tried for that URL. Every page's text is stored. gpt-oss-120b then reads the stored text (12,000 characters per page) and returns facts, each with a page id and a verbatim quote.
 4. **Verify, dedupe and score** run in plain TypeScript. The model never produces a score, group or label.
 
-Each request does one bounded batch under a 240-second deadline. Every model call and search checks its worst-case cost against the run and daily caps before it is sent, and writes an `api_usage` row.
+Runs happen in the background. Starting a run or pressing Continue puts a job in the `jobs` table and returns at once; a worker claims it, does one bounded batch, and queues the next batch until no companies are left, a limit stops the run, or someone presses **Stop after this batch**. Closing the browser doesn't stop a run. Each run has at most one job waiting or running. If a worker dies mid-batch, its lease runs out and another worker picks the job up; a job that keeps failing is retried with growing waits and marked failed after 3 tries, which the run page and the Admin page show.
+
+If the model writes fewer than 4 search queries, code adds queries built from the thesis's service words and places, so every discovery round runs its full set of searches.
+
+Each batch runs under a 240-second deadline. Every model call and search checks its worst-case cost against the run and daily caps before it is sent, and writes an `api_usage` row.
 
 The fetcher only opens public http(s) addresses. It rejects private, loopback and link-local IPs on every redirect, and stops after 15 seconds or 2 MB.
 
@@ -82,6 +95,20 @@ No company reached Confirmed match: none of these small private firms publishes 
 
 A website only counts as a company's own domain if its homepage names the company. In testing, the candidate step guessed couple.com (a dating app) for a Chicago produce wholesaler. That pairing is now rejected and flagged, and the site's text no longer counts as company-reported.
 
+## Hosting
+
+The app is ready for a regular Postgres and separate worker processes. It hasn't been deployed yet. To host it:
+
+1. **Database**: create a managed Postgres (Neon, Supabase, RDS or similar) and set `DATABASE_URL`. Tables are created on first start.
+2. **Web**: `npm run build && npm run start` on any Node 20+ host (Render, Railway, Fly, a VM). Set every variable from `.env.example`, a long random `SESSION_SECRET`, and `NODE_ENV=production` so cookies are marked secure.
+3. **Worker**: run `npm run worker` as a second, always-on process with the same variables. With `DATABASE_URL` set, the web server doesn't start a worker of its own. Add more workers only when the model rate limits allow it.
+4. **Monitoring**: point an uptime monitor at `/api/health`. It answers 503 when the database is unreachable, or when jobs are waiting and no worker has checked in for 2 minutes. Worker logs are one JSON object per line (`job.start`, `job.done`, `job.retry`, `job.failed`), ready for any log service.
+5. **Model limits**: on a paid Groq tier, raise `GROQ_TPM_LIMIT` to your key's tokens-per-minute so prompts carry more page text and companies run 3 at a time. Raise the spend caps to match your budget.
+
+## Data kept over time
+
+Companies are permanent records shared by every run, matched on their own website's domain plus a normalized name. Each one has `first_seen_at` and `last_seen_at`. Every page fetch is stored as its own dated snapshot with a SHA-256 `content_hash` and is never overwritten, so a later re-check can tell what changed. `company_events` holds dated, evidence-backed events about a company; it is empty until the readiness signals are built. `GET /api/companies/<id>` returns one company's runs, snapshots and events.
+
 ## Known limits
 
 - PDFs are stored but not read; their figures show as "Can't read format".
@@ -92,7 +119,8 @@ A website only counts as a company's own domain if its homepage names the compan
 - Many private companies publish no financials, so Needs checking is often the largest group. That is an honest result.
 - Currency is USD only when the quote shows "$" on a US page. Other currencies are kept as written and never converted.
 - Entity matching is a heuristic. On the company's own domain it accepts quotes that don't name another business.
-- Dedupe is conservative and runs within a run. There is no manual merge.
+- Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
+- There is no self-service password reset. An admin sets a new password (`PATCH /api/users/<id>`) or runs `npm run user:add`.
 
 ## Changes from PLAN.md
 

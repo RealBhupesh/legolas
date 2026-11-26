@@ -156,7 +156,7 @@ function CriteriaEditor({ c, set }: { c: Criteria; set: (c: Criteria) => void })
   );
 }
 
-type RunListItem = { id: string; thesis_text: string; status: string; stop_reason: string | null; created_at: string; companies: number };
+type RunListItem = { id: string; thesis_text: string; status: string; stop_reason: string | null; created_at: string; companies: number; working: boolean; started_by: string | null };
 
 export default function SearchPage() {
   const router = useRouter();
@@ -242,7 +242,7 @@ export default function SearchPage() {
             <CriteriaEditor c={criteria} set={setCriteria} />
             <div className="flex items-center gap-3">
               <button className="btn btn-primary" disabled={!!busy} onClick={run}>
-                {busy === "run" ? `Searching the web for candidates… ${elapsed}s` : "Find companies"}
+                {busy === "run" ? "Starting…" : "Find companies"}
               </button>
               <span className="muted text-xs">
                 Finds up to 12 candidates, then you check them 3 at a time. Each run is capped at $3 and 25 searches.
@@ -272,7 +272,8 @@ export default function SearchPage() {
                   {r.thesis_text}
                 </Link>
                 <div className="muted text-xs">
-                  {fmtDate(r.created_at)}, {r.companies} companies, {r.status}
+                  {fmtDate(r.created_at)}, {r.companies} companies, {r.working ? "working in the background" : r.status}
+                  {r.started_by ? `, started by ${r.started_by}` : ""}
                   {r.stop_reason ? `: ${r.stop_reason}` : ""}
                 </div>
               </li>

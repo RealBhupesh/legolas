@@ -13,7 +13,9 @@
     "try-run": "tsx scripts/try-run.ts",
     "migrate": "tsx scripts/migrate.ts",
     "seed-demo": "tsx scripts/seed-demo.ts",
-    "full-run": "tsx --env-file=.env.local scripts/full-run.ts"
+    "full-run": "tsx --env-file=.env.local scripts/full-run.ts",
+    "worker": "tsx --env-file-if-exists=.env.local scripts/worker.ts",
+    "user:add": "tsx --env-file-if-exists=.env.local scripts/add-user.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.0",

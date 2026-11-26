@@ -2,12 +2,12 @@ import type { NextRequest } from "next/server";
 import { LIMITS } from "@/lib/config";
 import { RunInput } from "@/lib/criteria";
 import { getDb } from "@/lib/db";
-import { countRecentRuns, listRuns } from "@/lib/db/repo";
+import { countRecentRuns, createRun, listRuns } from "@/lib/db/repo";
 import { json, requireSession, sameOrigin } from "@/lib/http";
-import { startRun } from "@/lib/pipeline";
+import { enqueue } from "@/lib/jobs/queue";
+import { audit } from "@/lib/users";
 
 export const runtime = "nodejs";
-export const maxDuration = 300; // above the 240 s request deadline; confirm your host's ceiling
 
 export async function GET(req: NextRequest) {
   const s = await requireSession(req);
@@ -15,7 +15,7 @@ export async function GET(req: NextRequest) {
   return json({ runs: await listRuns(await getDb()) });
 }
 
-/** Request 1: create the run and discover candidates. */
+/** Create the run and queue its discovery job. The worker does the work in the background. */
 export async function POST(req: NextRequest) {
   const s = await requireSession(req);
   if (!("sessionId" in s)) return s;
@@ -23,9 +23,11 @@ export async function POST(req: NextRequest) {
   const input = RunInput.safeParse(await req.json().catch(() => null));
   if (!input.success) return json({ error: "invalid thesis or criteria", details: input.error.issues.slice(0, 5) }, 400);
   const db = await getDb();
-  if ((await countRecentRuns(db, s.sessionId)) >= LIMITS.newRunsPerWindow) {
+  if ((await countRecentRuns(db, s.user.id)) >= LIMITS.newRunsPerWindow) {
     return json({ error: `Rate limit: at most ${LIMITS.newRunsPerWindow} new runs per 10 minutes.` }, 429);
   }
-  const { runId, outcome } = await startRun(db, s.sessionId, input.data.thesis, input.data.criteria);
-  return json({ runId, outcome });
+  const runId = await createRun(db, s.user.id, input.data.thesis, input.data.criteria);
+  const job = await enqueue(db, "run.discover", { runId }, { runId, dedupeKey: `run:${runId}`, createdBy: s.user.id });
+  await audit(db, s.user.id, "run.create", { type: "run", id: runId }, { thesis: input.data.thesis.slice(0, 300) });
+  return json({ runId, jobId: job?.id ?? null }, 202);
 }

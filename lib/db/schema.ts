@@ -128,4 +128,78 @@ CREATE TABLE IF NOT EXISTS shortlist (
   company_id text PRIMARY KEY REFERENCES companies(id),
   added_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Phase 0: accounts, audit trail, background jobs, permanent company history.
+CREATE TABLE IF NOT EXISTS users (
+  id text PRIMARY KEY,
+  email text NOT NULL UNIQUE,
+  name text NOT NULL DEFAULT '',
+  role text NOT NULL DEFAULT 'member',
+  password_hash text NOT NULL,
+  disabled boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  last_login_at timestamptz
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id text PRIMARY KEY,
+  user_id text,
+  action text NOT NULL,
+  target_type text,
+  target_id text,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS audit_log_created ON audit_log (created_at);
+
+CREATE TABLE IF NOT EXISTS jobs (
+  id text PRIMARY KEY,
+  kind text NOT NULL,
+  run_id text,
+  payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'queued',
+  run_after timestamptz NOT NULL DEFAULT now(),
+  attempts int NOT NULL DEFAULT 0,
+  max_attempts int NOT NULL DEFAULT 3,
+  locked_by text,
+  locked_until timestamptz,
+  last_error text,
+  dedupe_key text,
+  created_by text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS jobs_ready ON jobs (status, run_after);
+CREATE INDEX IF NOT EXISTS jobs_run ON jobs (run_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_active_dedupe ON jobs (dedupe_key)
+  WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running');
+
+CREATE TABLE IF NOT EXISTS worker_heartbeats (
+  worker_id text PRIMARY KEY,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  seen_at timestamptz NOT NULL DEFAULT now(),
+  jobs_done int NOT NULL DEFAULT 0
+);
+
+-- Dated, evidence-backed events about a company (sale-readiness signals start in Phase 3).
+CREATE TABLE IF NOT EXISTS company_events (
+  id text PRIMARY KEY,
+  company_id text NOT NULL REFERENCES companies(id),
+  kind text NOT NULL,
+  occurred_at timestamptz,
+  detected_at timestamptz NOT NULL DEFAULT now(),
+  source_url text,
+  page_id text,
+  quote text,
+  data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  verification_status text NOT NULL DEFAULT 'unverified'
+);
+CREATE INDEX IF NOT EXISTS company_events_company ON company_events (company_id, detected_at);
+
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS first_seen_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS last_seen_at timestamptz NOT NULL DEFAULT now();
+ALTER TABLE pages ADD COLUMN IF NOT EXISTS content_hash text;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS stop_requested boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS pages_company_url ON pages (company_id, url, retrieved_at);
 `;

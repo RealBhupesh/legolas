@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { UsageRow, UsageStore } from "../ai/client";
 import { LIMITS, RUNTIME } from "../config";
 import type { SpendSoFar } from "../limits";
@@ -23,6 +24,7 @@ export interface RunRow {
   status: RunStatus;
   stop_reason: string | null;
   cursor: { searched?: string[]; discover_rounds?: number };
+  stop_requested?: boolean;
   log: Array<{ at: string; line: string }>;
   created_at: string;
 }
@@ -118,6 +120,10 @@ export async function setRunStatus(db: Db, id: string, status: RunStatus, stopRe
   }
 }
 
+export async function setStopRequested(db: Db, id: string, value: boolean) {
+  await db.query(`UPDATE runs SET stop_requested=$2, updated_at=now() WHERE id=$1`, [id, value]);
+}
+
 export async function appendLog(db: Db, id: string, lines: string[]) {
   if (!lines.length) return;
   const entries = lines.map((line) => ({ at: new Date().toISOString(), line }));
@@ -153,7 +159,10 @@ export async function upsertCompany(
       c.primary_domain,
       c.name_norm,
     ]);
-    if (existing.rows[0]) return existing.rows[0].id;
+    if (existing.rows[0]) {
+      await db.query(`UPDATE companies SET last_seen_at=now() WHERE id=$1`, [existing.rows[0].id]);
+      return existing.rows[0].id;
+    }
   }
   const id = newId("c_");
   await db.query(
@@ -218,12 +227,39 @@ export async function updateCompanyProfile(db: Db, id: string, p: { aliases: str
 
 // ------------------------------------------------------------------ evidence
 
+/** Hash of the stored text, so later re-checks can tell whether a page changed. */
+export function contentHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * Pages are kept forever with their retrieval time: each fetch of a URL is a dated snapshot,
+ * never an overwrite. That history is what weekly change detection (Phase 4) compares.
+ */
 export async function savePage(db: Db, runId: string, companyId: string | null, p: Page) {
   await db.query(
-    `INSERT INTO pages (id, run_id, company_id, url, registrable_domain, content_type, text, text_status, retrieved_at, source_date)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-    [p.id, runId, companyId, p.url, p.registrable_domain, p.content_type, p.text, p.text_status, p.retrieved_at, p.source_date],
+    `INSERT INTO pages (id, run_id, company_id, url, registrable_domain, content_type, text, text_status, retrieved_at, source_date, content_hash)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [p.id, runId, companyId, p.url, p.registrable_domain, p.content_type, p.text, p.text_status, p.retrieved_at, p.source_date, p.text ? contentHash(p.text) : null],
   );
+}
+
+/** Every dated snapshot stored for one company, newest first, across all runs. */
+export async function companyHistory(db: Db, companyId: string) {
+  const company = await db.query(`SELECT * FROM companies WHERE id=$1`, [companyId]);
+  if (!company.rows[0]) return null;
+  const runs = await db.query(
+    `SELECT rc.run_id, r.thesis_text, r.created_at, rc.status, rc.result_group, rc.score
+     FROM run_companies rc JOIN runs r ON r.id = rc.run_id WHERE rc.company_id=$1 ORDER BY r.created_at DESC`,
+    [companyId],
+  );
+  const snapshots = await db.query(
+    `SELECT id, run_id, url, content_type, text_status, retrieved_at, content_hash, length(text)::int AS text_chars
+     FROM pages WHERE company_id=$1 ORDER BY retrieved_at DESC`,
+    [companyId],
+  );
+  const events = await db.query(`SELECT * FROM company_events WHERE company_id=$1 ORDER BY detected_at DESC`, [companyId]);
+  return { company: company.rows[0], runs: runs.rows, snapshots: snapshots.rows, events: events.rows };
 }
 
 export async function saveFacts(db: Db, runId: string, facts: CompanyFact[], financial: FinancialFact[]) {
@@ -385,9 +421,10 @@ export async function pageText(db: Db, pageId: string): Promise<{ url: string; t
 
 export async function listRuns(db: Db) {
   const r = await db.query(
-    `SELECT r.id, r.thesis_text, r.status, r.stop_reason, r.created_at,
-            (SELECT COUNT(*)::int FROM run_companies rc WHERE rc.run_id=r.id) AS companies
-     FROM runs r ORDER BY r.created_at DESC LIMIT 20`,
+    `SELECT r.id, r.thesis_text, r.status, r.stop_reason, r.created_at, u.email AS started_by,
+            (SELECT COUNT(*)::int FROM run_companies rc WHERE rc.run_id=r.id) AS companies,
+            EXISTS (SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.status IN ('queued','running')) AS working
+     FROM runs r LEFT JOIN users u ON u.id = r.session_id ORDER BY r.created_at DESC LIMIT 20`,
   );
   return r.rows;
 }

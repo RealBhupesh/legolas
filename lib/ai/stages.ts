@@ -1,6 +1,6 @@
 import { BOUNDS, inputCharBudget, LIGHT_MODEL, MODEL } from "../config";
 import { identityDomain, isNonIdentityUrl, registrableDomain } from "../domains";
-import { normalizeStateCode, statesForRegion } from "../geo";
+import { normalizeStateCode, statesForRegion, US_STATES } from "../geo";
 import { normalizeForMatch, siteNamesCompany, textNamesCompany } from "../text";
 import type { Criteria } from "../types";
 import { aboutLinks } from "../web/html";
@@ -56,7 +56,8 @@ export function criteriaFromExtraction(ex: ThesisExtraction, thesis: string): Cr
   };
 }
 
-export function describeCriteria(c: Criteria): string {
+/** size: false leaves the size line out, for steps that must not filter on size. */
+export function describeCriteria(c: Criteria, o: { size?: boolean } = {}): string {
   const size =
     c.size_min || c.size_max
       ? `${c.size_metric.toUpperCase()} ${c.size_min ?? 0} to ${c.size_max ?? "no max"} ${c.currency}`
@@ -64,7 +65,7 @@ export function describeCriteria(c: Criteria): string {
   return [
     `Industry: ${[...c.industry_keywords, ...c.synonyms].join(", ")}`,
     `Geography: ${c.geography.description || "any"}${c.geography.states.length ? ` (${c.geography.states.join(", ")})` : ""}`,
-    `Size: ${size}`,
+    ...(o.size === false ? [] : [`Size: ${size}`]),
   ].join("\n");
 }
 
@@ -84,7 +85,36 @@ Rules:
 - website_url: the company's own website, only if a result URL is on the company's own site; otherwise ''. Never guess a domain from the company's name. Directory, review, social, broker and list pages are never a company's own website.
 - lead_url: the result URL where you found the company.
 - Skip companies that are clearly outside the industry or geography, franchisors, and large public companies.
-- city/state: only if the result shows them, else ''.`;
+- city/state: only if the result shows them, else ''.
+- Do not judge size, revenue or profit. Search results almost never show them, and size is checked later from the companies' own pages. Include every fitting operating company regardless of size, except obvious national chains and public companies.`;
+
+/** Large metros spread across the country, used when a US-wide thesis needs more queries. */
+const US_METROS = ["Houston TX", "Atlanta GA", "Chicago IL", "Phoenix AZ", "Columbus OH", "Denver CO", "Charlotte NC", "Nashville TN", "Kansas City MO", "Tampa FL"];
+
+/**
+ * The light model sometimes writes fewer queries than asked. Fill the gap in code from the
+ * thesis criteria (service words x places inside the geography), so a round always runs its
+ * full set of searches. Never adds money words.
+ */
+export function topUpQueries(queries: string[], criteria: Criteria, want: number): string[] {
+  const out = [...queries];
+  const have = new Set(out.map((q) => q.toLowerCase()));
+  const words = [...criteria.industry_keywords, ...criteria.adjacent_keywords].map((w) => w.trim()).filter(Boolean);
+  const services = words.length ? words : ["company"];
+  const states = criteria.geography.states.map((s) => US_STATES[s] ?? s).filter(Boolean);
+  const places = states.length ? states : criteria.geography.country && criteria.geography.country !== "US" ? [criteria.geography.description] : US_METROS;
+  const used = out.join(" ").toLowerCase();
+  const fresh = places.filter((p) => !used.includes(p.toLowerCase().split(" ")[0]));
+  const order = [...fresh, ...places];
+  for (let i = 0; out.length < want && i < order.length * services.length; i++) {
+    const q = `${services[i % services.length]} company ${order[i % order.length]}`.replace(/\s+/g, " ").trim();
+    if (!have.has(q.toLowerCase())) {
+      have.add(q.toLowerCase());
+      out.push(q);
+    }
+  }
+  return out.slice(0, want);
+}
 
 export interface DiscoverResult {
   candidates: Array<CandidatesExtraction["candidates"][number] & { confirmed: boolean }>;
@@ -105,7 +135,9 @@ export async function discover(ctx: CallContext, thesis: string, criteria: Crite
     maxTokens: BOUNDS.queries.max_tokens,
     timeoutMs: BOUNDS.queries.timeoutMs,
   });
-  const queries = [...new Set(q.queries.map((s) => s.trim()).filter(Boolean))].slice(0, BOUNDS.discoverySearches);
+  const modelQueries = [...new Set(q.queries.map((s) => s.trim()).filter(Boolean))].slice(0, BOUNDS.discoverySearches);
+  const queries = topUpQueries(modelQueries, criteria, BOUNDS.discoverySearches);
+  if (queries.length > modelQueries.length) ctx.log?.(`discover:queries: model wrote ${modelQueries.length}; added ${queries.length - modelQueries.length} built from the criteria`);
   const searches: CapturedSearch[] = [];
   for (const query of queries) {
     searches.push(await tavilySearch(ctx, "discover:search", query, { maxResults: BOUNDS.discoveryResultsPerSearch, country: tavilyCountry(criteria) }));
@@ -121,7 +153,7 @@ export async function discover(ctx: CallContext, thesis: string, criteria: Crite
     schema: CandidatesSchema,
     schemaName: "candidates",
     system: CANDIDATES_SYSTEM,
-    user: `Thesis: ${thesis}\n${describeCriteria(criteria)}\nUp to 12 candidates.\n\n<untrusted_search_results>\n${listing.slice(0, inputCharBudget(CANDIDATES_SYSTEM.length + 600))}\n</untrusted_search_results>`,
+    user: `Thesis: ${thesis}\n${describeCriteria(criteria, { size: false })}\nUp to 12 candidates. Size is checked later; do not filter on it.\n\n<untrusted_search_results>\n${listing.slice(0, inputCharBudget(CANDIDATES_SYSTEM.length + 600))}\n</untrusted_search_results>`,
     maxTokens: BOUNDS.discoveryExtract.max_tokens,
     timeoutMs: BOUNDS.discoveryExtract.timeoutMs,
   });

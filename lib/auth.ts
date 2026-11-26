@@ -1,6 +1,8 @@
 /**
  * Signed, httpOnly session cookies. Web Crypto only, so the same code runs in middleware
- * (edge runtime) and in route handlers (node). Cookie: "<sessionId>.<expiresMs>.<hmac>".
+ * (edge runtime) and in route handlers (node). Cookie: "<userId>.<expiresMs>.<hmac>".
+ * Middleware only checks the signature; route handlers also load the user and reject
+ * disabled accounts (see requireUser in lib/http.ts).
  */
 export const SESSION_COOKIE = "dd_session";
 const TTL_MS = 12 * 60 * 60 * 1000;
@@ -26,14 +28,15 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function createSessionCookie(): Promise<{ value: string; maxAge: number }> {
-  const id = crypto.randomUUID();
+export async function createSessionCookie(userId: string): Promise<{ value: string; maxAge: number }> {
+  if (!/^[A-Za-z0-9_]+$/.test(userId)) throw new Error("bad user id");
+  const id = userId;
   const exp = Date.now() + TTL_MS;
   const payload = `${id}.${exp}`;
   return { value: `${payload}.${await hmac(payload)}`, maxAge: Math.floor(TTL_MS / 1000) };
 }
 
-/** Returns the session id when the cookie is valid and unexpired, else null. */
+/** Returns the user id when the cookie is valid and unexpired, else null. */
 export async function verifySessionCookie(value: string | undefined | null): Promise<string | null> {
   if (!value) return null;
   const parts = value.split(".");
@@ -48,7 +51,10 @@ export async function verifySessionCookie(value: string | undefined | null): Pro
   return id;
 }
 
-/** Constant-time password check against APP_PASSWORD (compares HMACs of both). */
+/**
+ * Constant-time check against APP_PASSWORD (compares HMACs of both). Used only to create the
+ * first admin account while the users table is empty.
+ */
 export async function checkPassword(given: string): Promise<boolean> {
   const expected = process.env.APP_PASSWORD;
   if (!expected) return false;

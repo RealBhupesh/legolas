@@ -43,6 +43,7 @@ interface RunViewData {
   financial: FinancialFact[];
   cost: { total_usd: number; search_usd: number; token_usd: number; searches: number; fetches: number; input_tokens: number; output_tokens: number; calls: number };
   limits: { runCompanies: number };
+  job: { status: "queued" | "running" | "done" | "failed" | "cancelled"; kind: string; attempts: number; last_error: string | null; updated_at: string } | null;
 }
 
 const METRIC_LABEL: Record<string, string> = { revenue: "Revenue", ebitda: "EBITDA", sde: "SDE", net_income: "Net income" };
@@ -353,21 +354,21 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
     load();
   }, [load]);
 
-  // Poll while a batch is running so the progress log updates.
+  // The worker does the work; poll while a job for this run is waiting or running.
+  const working = data?.job?.status === "queued" || data?.job?.status === "running";
   useEffect(() => {
-    if (!busy) return;
+    if (!working) return;
     const t = setInterval(load, 4000);
     return () => clearInterval(t);
-  }, [busy, load]);
+  }, [working, load]);
 
-  async function cont() {
+  async function post(path: "continue" | "stop") {
     setBusy(true);
     setError(null);
-    setShowLog(true);
-    const r = await fetch(`/api/runs/${encodeURIComponent(id)}/continue`, { method: "POST" });
+    const r = await fetch(`/api/runs/${encodeURIComponent(id)}/${path}`, { method: "POST" });
     const d = await r.json().catch(() => ({}));
     setBusy(false);
-    if (!r.ok) setError(d.error ?? `Continue failed (${r.status}).`);
+    if (!r.ok) setError(d.error ?? `That did not work (${r.status}).`);
     await load();
   }
 
@@ -398,8 +399,17 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const searched = run.log.filter((l) => l.line.startsWith("searched:"));
   const crit = run.criteria;
 
-  const statusLine =
-    run.status === "complete" && companies.length === 0
+  const job = data.job;
+  const jobActive = job?.status === "queued" || job?.status === "running";
+  const statusLine = jobActive
+    ? job!.kind === "run.discover"
+      ? job!.status === "queued"
+        ? "Waiting for the background worker to start searching…"
+        : "Searching for companies in the background…"
+      : `Checking companies in the background: ${done.length} of ${companies.length} done${failed.length ? `, ${failed.length} failed` : ""}.`
+    : job?.status === "failed"
+      ? `Background work failed after ${job.attempts} tries: ${job.last_error ?? "unknown error"}`
+      : run.status === "complete" && companies.length === 0
       ? "No candidate companies were found for this thesis."
       : run.status === "complete"
         ? `Finished: ${done.length} checked${failed.length ? `, ${failed.length} failed` : ""}.`
@@ -433,7 +443,11 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       </header>
 
       <div className="panel mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 px-3 py-2 text-sm">
-        <span className={run.status === "limited" || run.status === "failed" ? "font-medium" : ""} style={run.status === "limited" || run.status === "failed" ? { color: "var(--bad)" } : undefined}>
+        <span
+          className={!jobActive && (run.status === "limited" || run.status === "failed" || job?.status === "failed") ? "font-medium" : ""}
+          style={!jobActive && (run.status === "limited" || run.status === "failed" || job?.status === "failed") ? { color: "var(--bad)" } : undefined}
+          aria-live="polite"
+        >
           {statusLine}
         </span>
         <span className="muted">
@@ -485,12 +499,20 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       )}
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        {(pending.length > 0 || !atCap) && (
-          <button className="btn btn-primary" disabled={busy} onClick={cont}>
-            {busy ? "Working…" : pending.length > 0 ? `Continue (next ${Math.min(3, pending.length)})` : "Continue (search for more)"}
-          </button>
+        {jobActive ? (
+          <>
+            <button className="btn" disabled={busy} onClick={() => post("stop")}>
+              Stop after this batch
+            </button>
+            <span className="muted text-sm">This keeps running if you close the page. Finished companies appear as each one completes.</span>
+          </>
+        ) : (
+          (pending.length > 0 || !atCap) && (
+            <button className="btn btn-primary" disabled={busy} onClick={() => post("continue")}>
+              {pending.length > 0 ? `Continue (${pending.length} left to check)` : "Search for more companies"}
+            </button>
+          )
         )}
-        {busy && <span className="muted text-sm">Each batch can take up to 4 minutes. Finished companies are saved as they complete.</span>}
         {error && <span style={{ color: "var(--bad)" }}>{error}</span>}
         <button className="btn ml-auto" onClick={() => setShowLog(!showLog)}>
           {showLog ? "Hide progress log" : `Show progress log (${run.log.length})`}

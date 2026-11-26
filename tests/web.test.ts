@@ -107,3 +107,39 @@ describe("resultNamesCompany", () => {
     expect(resultNamesCompany("ABC news", "ABC Heating Company", "abc.com")).toBe(false);
   });
 });
+
+describe("topUpQueries", () => {
+  it("fills a short model list to the full count with new places and no money words", async () => {
+    const { topUpQueries } = await import("@/lib/ai/stages");
+    const { criteria } = await import("./fixtures/builders");
+    const c = criteria();
+    const out = topUpQueries(["HVAC maintenance service Houston, TX"], c, 4);
+    expect(out).toHaveLength(4);
+    expect(out[0]).toBe("HVAC maintenance service Houston, TX");
+    expect(new Set(out.map((q) => q.toLowerCase())).size).toBe(4);
+    for (const q of out) expect(q).not.toMatch(/\$|ebitda|revenue|million/i);
+    expect(out.slice(1).join(" ")).not.toMatch(/houston/i);
+  });
+  it("uses the thesis states when the geography is a state", async () => {
+    const { topUpQueries } = await import("@/lib/ai/stages");
+    const { criteria } = await import("./fixtures/builders");
+    const c = criteria({ geography: { description: "Texas", country: "US", states: ["TX"] } });
+    const out = topUpQueries([], c, 3);
+    expect(out).toHaveLength(3);
+    for (const q of out) expect(q).toMatch(/texas/i);
+  });
+  it("leaves a full list alone", async () => {
+    const { topUpQueries } = await import("@/lib/ai/stages");
+    const { criteria } = await import("./fixtures/builders");
+    expect(topUpQueries(["a", "b", "c", "d"], criteria(), 4)).toEqual(["a", "b", "c", "d"]);
+  });
+});
+
+describe("describeCriteria", () => {
+  it("can leave size out so the candidate step never filters on it", async () => {
+    const { describeCriteria } = await import("@/lib/ai/stages");
+    const { criteria } = await import("./fixtures/builders");
+    expect(describeCriteria(criteria())).toMatch(/Size:/);
+    expect(describeCriteria(criteria(), { size: false })).not.toMatch(/Size:|EBITDA|\d{6,}/);
+  });
+});
