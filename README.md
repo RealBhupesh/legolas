@@ -2,6 +2,29 @@
 
 Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". The app finds companies on the web, keeps the page text it read, checks every claim against that text in code, and ranks companies with a points breakdown that shows what is known, what is modeled and what is missing.
 
+## Try the local fixture demo
+
+With Node.js 22+:
+
+```bash
+npm ci
+npm run demo           # http://127.0.0.1:3100
+# npm run demo -- 3101 # if port 3100 is in use
+```
+
+Sign in with the demo email and generated password printed in your
+terminal. Open **DEMO DATA** under **Recent runs** and inspect the evidence
+for a company. The run contains synthetic companies and stored fixture pages,
+not investment leads. The scoring and evidence checks are the app's real code.
+
+The launcher binds to loopback, starts no background worker and does not
+use Groq, Tavily or your usual database. The usual `.env.local` is not
+needed or changed. Stop with Ctrl+C. Each launch has its own
+`.data/fixture-demo-*` database; you can delete that directory when the
+demo is stopped. Use a separate checkout if you already have a dev server
+running from this one. For live research or a shared deployment, use the
+regular setup below instead.
+
 ## Setup
 
 ```bash

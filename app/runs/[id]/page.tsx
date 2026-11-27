@@ -99,13 +99,13 @@ function SidePanel({ row, data, onClose }: { row: CompanyRow; data: RunViewData;
     >
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">{row.display_name}</h2>
-          <div className="muted text-sm">
+          <h2 className="text-lg font-semibold [overflow-wrap:anywhere]">{row.display_name}</h2>
+          <div className="muted text-sm [overflow-wrap:anywhere]">
             {row.primary_domain ?? "no website identity"}
             {row.hq_city || row.hq_state ? `, ${[row.hq_city, row.hq_state].filter(Boolean).join(", ")}` : ""}
           </div>
         </div>
-        <button className="btn" onClick={onClose}>
+        <button className="btn shrink-0" onClick={onClose}>
           Close
         </button>
       </div>
@@ -144,7 +144,7 @@ function SidePanel({ row, data, onClose }: { row: CompanyRow; data: RunViewData;
           {row.flags.length > 0 && (
             <section className="mt-4 flex flex-wrap gap-1">
               {row.flags.map((f) => (
-                <span key={f} className="badge badge-warn">
+                <span key={f} className="badge badge-warn flag-badge">
                   {f}
                 </span>
               ))}
@@ -259,8 +259,9 @@ function GroupTable({
         <span className="muted">{rows.length}</span>
         <span className="muted ml-auto text-xs">{open ? "Hide" : "Show"}</span>
       </button>
+      {open && rows.length > 0 && <p className="muted border-t rule px-3 py-2 text-xs lg:hidden">Scroll the table to see all columns, including flags.</p>}
       {open && rows.length > 0 && (
-        <div className="overflow-x-auto">
+        <div className="relative min-w-0 overflow-x-auto focus-visible:outline-offset-[-2px]" tabIndex={0} role="region" aria-label={`${GROUP_LABEL[group]} results table`}>
           <table className="w-full border-t rule text-sm">
             <thead className="muted text-left text-xs">
               <tr>
@@ -303,7 +304,7 @@ function GroupTable({
                     <td className="px-3 py-2 max-w-[180px]">
                       <div className="flex flex-wrap gap-1">
                         {r.flags.map((f) => (
-                          <span key={f} className="badge badge-warn">
+                          <span key={f} className="badge badge-warn flag-badge">
                             {f}
                           </span>
                         ))}
