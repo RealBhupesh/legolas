@@ -24,4 +24,9 @@ export const CriteriaSchema = z.object({
 }) satisfies z.ZodType<Criteria>;
 
 export const ThesisInput = z.object({ thesis: z.string().trim().min(5).max(500) });
-export const RunInput = z.object({ thesis: z.string().trim().min(5).max(500), criteria: CriteriaSchema });
+export const RunInput = z.object({
+  thesis: z.string().trim().min(5).max(500),
+  criteria: CriteriaSchema,
+  /** Market page query string: start from those companies instead of a web search. */
+  market: z.string().max(600).optional(),
+});

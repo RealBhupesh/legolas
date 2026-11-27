@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { US_STATES } from "@/lib/geo";
+import { describeFilters, marketFiltersFromParams } from "@/lib/market/filters";
 import { METRICS, OWNERSHIP_PREFS, OWNERSHIP_TYPES, type Criteria } from "@/lib/types";
 import { fmtDate } from "./ui";
 
@@ -166,6 +167,26 @@ export default function SearchPage() {
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [runs, setRuns] = useState<RunListItem[]>([]);
+  // Set when the user came from the Market page: the run checks those companies instead of searching the web.
+  const [market, setMarket] = useState<{ query: string; summary: string; total: number | null; cap: number | null } | null>(null);
+
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search).get("market");
+    if (query === null) return;
+    const f = marketFiltersFromParams(new URLSearchParams(query));
+    setMarket({ query, summary: describeFilters(f), total: null, cap: null });
+    const fmt = (v: number) => `$${+(v / 1e6).toFixed(1)}M`;
+    const size = f.revenueMin && f.revenueMax ? `, ${fmt(f.revenueMin)} to ${fmt(f.revenueMax)} revenue` : f.revenueMin ? `, over ${fmt(f.revenueMin)} revenue` : f.revenueMax ? `, under ${fmt(f.revenueMax)} revenue` : "";
+    setThesis(`Texas HVAC contractors${size}`);
+    fetch(`/api/market?${query}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setMarket((m) => m && { ...m, total: d.total, cap: d.run_cap }));
+  }, []);
+
+  function clearMarket() {
+    setMarket(null);
+    window.history.replaceState(null, "", "/");
+  }
 
   useEffect(() => {
     fetch("/api/runs")
@@ -194,7 +215,7 @@ export default function SearchPage() {
     if (!criteria) return;
     setBusy("run");
     setError(null);
-    const r = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thesis, criteria }) });
+    const r = await fetch("/api/runs", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thesis, criteria, ...(market ? { market: market.query } : {}) }) });
     const d = await r.json().catch(() => ({}));
     setBusy(null);
     if (!r.ok) return setError(d.error ?? `Starting the run failed (${r.status}).`);
@@ -210,6 +231,30 @@ export default function SearchPage() {
             Describe the businesses you want to buy. The app searches the web, keeps the page text it read, checks every claim against that text, and ranks what it finds.
           </p>
         </div>
+        {market && (
+          <div className="panel p-3 text-sm" style={{ borderLeft: "3px solid var(--accent)" }}>
+            <p className="font-medium">Starting from the Market list</p>
+            <p className="mt-1">
+              {market.summary}.{" "}
+              {market.total === null
+                ? ""
+                : market.total === 0
+                  ? "No companies match this filter."
+                  : `${market.total.toLocaleString()} match. This run checks the first ${Math.min(market.total, market.cap ?? 12)} in that order instead of searching the web.`}
+            </p>
+            <p className="muted mt-1">
+              Write the thesis you are testing them against; its size target decides which estimates count.{" "}
+              <a href="/market" className="underline">
+                Back to the Market
+              </a>{" "}
+              or{" "}
+              <button className="underline" onClick={clearMarket}>
+                search the web instead
+              </button>
+              .
+            </p>
+          </div>
+        )}
         <div className="panel p-3">
           <textarea
             className="input min-h-[72px] w-full resize-y text-base"
@@ -242,15 +287,17 @@ export default function SearchPage() {
             <CriteriaEditor c={criteria} set={setCriteria} />
             <div className="flex items-center gap-3">
               <button className="btn btn-primary" disabled={!!busy} onClick={run}>
-                {busy === "run" ? "Starting…" : "Find companies"}
+                {busy === "run" ? "Starting…" : market ? "Check these companies" : "Find companies"}
               </button>
               <span className="muted text-xs">
-                Finds up to 12 candidates, then you check them 3 at a time. Each run is capped at $3 and 25 searches.
+                {market
+                  ? "Takes them from the Market list, then checks them 3 at a time. Each run is capped at $3 and 25 searches."
+                  : "Finds up to 12 candidates, then you check them 3 at a time. Each run is capped at $3 and 25 searches."}
               </span>
             </div>
           </>
         )}
-        {busy === "run" && (
+        {busy === "run" && !market && (
           <p className="muted text-sm">Discovery writes up to 4 search queries, runs them, and picks candidates from the results. It usually takes under a minute.</p>
         )}
         {error && (

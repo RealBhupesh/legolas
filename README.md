@@ -130,6 +130,10 @@ npm run market -- --sizes    # free: re-link stored loans and recompute estimate
 
 First results (26 November 2026): 11,468,210 loans scanned, 9,735 Texas HVAC loans kept, 2,195 linked to 1,711 companies. That's 9% of the 18,231 business-named firms. 703 of them have an estimate overlapping $2M–10M revenue. In a hand-checked sample of 30 links, three were wrong or doubtful: two common personal names filed under other trades, and a same-name repair shop in another city. The rules above now reject all three.
 
+### Runs from a Market filter
+
+**Check the top 12** on the Market page opens the run form with that filter attached. The run takes the filtered companies in the page's order (up to the run's company cap) instead of searching the web, then checks them like any other run. The filter is stored on the run (`runs.cursor.market`), so Continue takes the next companies from the same list without repeats. Each company keeps its own size estimate, so a revenue thesis puts an overlapping estimate straight into the fit score. Discovery for these runs makes no search or model calls; checking the companies costs the same as in any other run.
+
 ## Hosting
 
 The app is ready for a regular Postgres and separate worker processes. It hasn't been deployed yet. To host it:

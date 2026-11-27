@@ -1,4 +1,5 @@
 import { ExtractionError, type CallContext } from "./ai/client";
+import { seedFromMarket } from "./market/seed";
 import { estimateInMetric, findMarketEstimate } from "./market/size";
 import { discover, extractFacts, gatherCompany, sanitizePageText } from "./ai/stages";
 import { LIMITS, RUNTIME } from "./config";
@@ -61,6 +62,19 @@ export async function discoverMore(db: Db, runId: string): Promise<BatchOutcome>
   const lines: string[] = [];
   const ctx = ctxFor(db, runId, deadline, lines);
   try {
+    if (run.cursor.market) {
+      // A Market run takes its candidates from the stored filter, not from a web search.
+      const { added } = await seedFromMarket(db, runId, run.cursor.market, LIMITS.runCompanies, lines);
+      const pending = await repo.pendingCount(db, runId);
+      const cursor = { ...run.cursor, discover_rounds: (run.cursor.discover_rounds ?? 0) + 1 };
+      if (pending === 0) {
+        const reason = added === 0 && (await repo.runCompanyCount(db, runId)) === 0 ? "No Market companies match this filter." : "Every company this filter matches is already in the run.";
+        await repo.setRunStatus(db, runId, "complete", reason, cursor);
+        return { status: "complete", stopReason: reason, processed: 0, failed: 0, pending: 0 };
+      }
+      await repo.setRunStatus(db, runId, "running", null, cursor);
+      return { status: "running", stopReason: null, processed: 0, failed: 0, pending };
+    }
     const existing = await db.query<{ display_name: string }>(
       `SELECT c.display_name FROM run_companies rc JOIN companies c ON c.id=rc.company_id WHERE rc.run_id=$1`,
       [runId],

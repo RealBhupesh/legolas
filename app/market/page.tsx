@@ -54,7 +54,7 @@ type Stats = {
   counties: Array<{ county: string; n: number }>;
 };
 type Job = { kind: string; status: string; attempts: number; last_error: string | null; created_at: string; finished_at: string | null };
-type Data = { stats: Stats; total: number; page: number; page_size: number; companies: Company[]; jobs: Job[]; can_manage: boolean };
+type Data = { stats: Stats; total: number; page: number; page_size: number; companies: Company[]; jobs: Job[]; can_manage: boolean; run_cap: number };
 
 const ENTITY: Record<string, string> = { CL: "LLC", CT: "Corporation", PL: "LP", CP: "Professional corp.", CF: "Foreign corp.", CI: "Foreign LLC", PF: "Foreign LP" };
 const JOB_LABEL: Record<string, string> = {
@@ -299,6 +299,15 @@ export default function MarketPage() {
           </select>
         </label>
         <span className="muted ml-auto">{data.total.toLocaleString()} companies</span>
+        {data.total > 0 && (
+          <a
+            className="btn btn-primary"
+            href={`/?market=${encodeURIComponent(new URLSearchParams(Object.entries(filters).filter(([k, v]) => v && k !== "page").map(([k, v]) => [k, String(v)])).toString())}`}
+            title="Start a run that checks these companies, in this order, against a thesis"
+          >
+            Check the top {Math.min(data.total, data.run_cap)}
+          </a>
+        )}
       </div>
 
       {s.companies === 0 ? (

@@ -36,7 +36,7 @@ interface PageRow {
   text_chars: number;
 }
 interface RunViewData {
-  run: { id: string; thesis_text: string; criteria: Criteria; status: string; stop_reason: string | null; log: Array<{ at: string; line: string }>; created_at: string };
+  run: { id: string; thesis_text: string; criteria: Criteria; status: string; stop_reason: string | null; log: Array<{ at: string; line: string }>; created_at: string; cursor?: { market?: { summary: string } } };
   companies: CompanyRow[];
   pages: PageRow[];
   facts: CompanyFact[];
@@ -403,9 +403,11 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
   const jobActive = job?.status === "queued" || job?.status === "running";
   const statusLine = jobActive
     ? job!.kind === "run.discover"
-      ? job!.status === "queued"
-        ? "Waiting for the background worker to start searching…"
-        : "Searching for companies in the background…"
+      ? run.cursor?.market
+        ? "Taking companies from the Market list…"
+        : job!.status === "queued"
+          ? "Waiting for the background worker to start searching…"
+          : "Searching for companies in the background…"
       : `Checking companies in the background: ${done.length} of ${companies.length} done${failed.length ? `, ${failed.length} failed` : ""}.`
     : job?.status === "failed"
       ? `Background work failed after ${job.attempts} tries: ${job.last_error ?? "unknown error"}`
@@ -422,6 +424,15 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold">{run.thesis_text}</h1>
+          {run.cursor?.market && (
+            <p className="muted mt-1 text-sm">
+              Companies from the{" "}
+              <a href="/market" className="underline">
+                Market
+              </a>{" "}
+              list: {run.cursor.market.summary}.
+            </p>
+          )}
           <div className="muted mt-1 flex flex-wrap gap-x-4 text-sm">
             <span>
               {METRIC_LABEL[crit.size_metric]} {sizeLabel(crit)}
