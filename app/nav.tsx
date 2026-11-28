@@ -31,13 +31,13 @@ export function Nav() {
     <header className="border-b rule" style={{ background: "var(--panel)" }}>
       <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-4 px-4 py-2">
         <span className="font-semibold">Deal Discovery</span>
-        <nav className="flex gap-1">
+        <nav className="flex min-w-0 flex-wrap gap-1">
           {item("/", "Search")}
           {item("/market", "Market")}
           {item("/shortlist", "Shortlist")}
           {me?.role === "admin" && item("/admin", "Admin")}
         </nav>
-        <span className="muted ml-auto text-sm">{me?.email}</span>
+        <span className="muted ml-auto min-w-0 text-sm [overflow-wrap:anywhere]">{me?.email}</span>
         <button
           className="btn"
           onClick={async () => {

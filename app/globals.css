@@ -65,6 +65,7 @@ a { color: var(--accent); }
 .input { border: 1px solid var(--rule-strong); background: var(--panel); color: var(--ink); border-radius: 5px; padding: .35rem .55rem; font-size: .875rem; }
 .chip { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid var(--rule-strong); border-radius: 999px; padding: .1rem .55rem; font-size: .8rem; background: var(--panel); }
 .badge { display: inline-block; border-radius: 4px; padding: 0 .35rem; font-size: .72rem; line-height: 1.3rem; font-weight: 500; white-space: nowrap; }
+.badge.flag-badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .badge-ok { color: var(--ok); background: var(--ok-bg); }
 .badge-warn { color: var(--warn); background: var(--warn-bg); }
 .badge-off { color: var(--off); background: var(--off-bg); }

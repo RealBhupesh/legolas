@@ -83,9 +83,12 @@ export function ScoreLegend() {
   );
 }
 
-/** Outbound link to a web source. */
+/** Outbound source link; demo evidence can only be read locally. */
 export function SourceLink({ href, children }: { href: string | null; children?: React.ReactNode }) {
   if (!href) return null;
+  if (process.env.NEXT_PUBLIC_LEGOLAS_FIXTURE_DEMO === "1") {
+    return <span className="break-all" title={href}>Synthetic source</span>;
+  }
   let label = href;
   try {
     const u = new URL(href);

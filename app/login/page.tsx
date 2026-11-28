@@ -33,8 +33,9 @@ export default function LoginPage() {
         <h1 className="text-lg font-semibold">{setup ? "Create the first admin account" : "Sign in to Deal Discovery"}</h1>
         {setup && (
           <p className="muted text-sm">
-            No accounts exist yet. Enter your email and the APP_PASSWORD value from .env.local. That creates the first admin account; add teammates
-            from the Admin page afterwards.
+            {process.env.NEXT_PUBLIC_LEGOLAS_FIXTURE_DEMO === "1"
+              ? "Use the demo email and password printed in your terminal."
+              : "Enter your email and the APP_PASSWORD value from .env.local to create the first admin account."}
           </p>
         )}
         <label className="block">
