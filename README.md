@@ -59,7 +59,7 @@ A fact passes only if the stored page text supports it. Checks run in order and 
 1. The cited page was fetched in this run (`no_page`).
 2. The page is HTML or text. PDFs are `unsupported_format`.
 3. The quote appears in the page text after normalizing case, whitespace, quotes and dashes (`quote_not_found`).
-4. A number parsed from the quote equals the claimed value within 1% (`value_mismatch`).
+4. A complete money figure in the quote equals the claimed value within 1% (`value_mismatch`). A matching substring that cuts off digits, a scale, a currency/sign or a range endpoint is not evidence (`partial_money_quote`).
 5. The quote or its sentence names the claimed metric (`metric_mismatch` otherwise). Mixed-metric evidence is left unverified (`ambiguous_metric`) unless the quote isolates one metric and directly ties it to the figure, e.g. "EBITDA of $4M". "Cash flow" counts as SDE only on broker listings.
 6. The quote or its sentence names the company, or the page is on the company's own domain and names no other business (`entity_mismatch`).
 

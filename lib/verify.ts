@@ -1,5 +1,5 @@
 import { approxEqual, parseMoney, type MoneyFigure } from "./money";
-import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany } from "./text";
+import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany, type QuoteBoundary } from "./text";
 import type {
   CompanyIdentity,
   FactField,
@@ -146,13 +146,14 @@ interface BaseFactInput {
 function baseChecks(
   fact: BaseFactInput,
   pages: Map<string, Page>,
+  accepts?: QuoteBoundary,
 ): { result: VerifyResult } | { page: Page; sentence: string } {
   const page = fact.page_id ? pages.get(fact.page_id) : undefined;
   if (!page || (!page.text && page.text_status !== "unsupported_format")) return { result: fail("no_page") };
   if (page.text_status === "unsupported_format" || !isSupportedContentType(page.content_type)) {
     return { result: { status: "unsupported_format", reason: "unsupported_format" } };
   }
-  const located = locateQuote(page.text, fact.quote);
+  const located = locateQuote(page.text, fact.quote, accepts);
   if (!located) return { result: fail("quote_not_found") };
   return { page, sentence: located.sentence };
 }
@@ -169,16 +170,51 @@ export interface FinancialClaim extends BaseFactInput {
   entity_name_in_source?: string;
 }
 
-/** Six checks in order, stopping at the first failure. */
+// A literal substring is not enough when the excerpt starts/ends inside the original amount.
+const AMOUNT_TAIL = /^(?:[a-z0-9]|[.,]\d|\s+(?:thousand|million|billion|mil|mm|mn|bn|k|m|b)\b)/;
+const RANGE_TAIL = /^\s*(?:-|to\b)\s*(?:(?:us\s?|ca?\s?|a\s?)?\$|[€£]|(?:usd|cad|aud|eur|gbp)\s*)?\s*\d/;
+// "and 12 employees" is not a range. After "and" require the second endpoint to look like money.
+const MONEY_AFTER_AND = /^\s+and\s+(?:(?:(?:us\s?|ca?\s?|a\s?)?\$|[€£]|(?:usd|cad|aud|eur|gbp)\s*)\s*\d|\d[\d,.]*\s*(?:thousand|million|billion|mil|mm|mn|bn|k|m|b)\b)/;
+const RANGE_HEAD = /(?:\s*-\s*|\s+(?:to|and)\s+)$/;
+
+function followsRangeStart(before: string): boolean {
+  const sep = before.match(RANGE_HEAD);
+  if (!sep) return false;
+  const left = before.slice(0, -sep[0].length).trimEnd();
+  const preceding = parseMoney(left).at(-1);
+  return preceding !== undefined && left.endsWith(normalizeForMatch(preceding.original_text));
+}
+
+function cutsAmountHead(q: string, before: string): boolean {
+  if (/[+-]$/.test(before)) return true;
+  if (/^\d/.test(q) && /(?:\d[.,]?|[$€£]\s*|\b(?:usd|cad|aud|eur|gbp)\s*)$/.test(before)) return true;
+  if (/^\$/.test(q) && /\b(?:us|ca|a|c)$/.test(before)) return true;
+  return followsRangeStart(before);
+}
+
+/** Verify the complete amount, metric and entity in stored evidence. */
 export function verifyFinancialFact(
   fact: FinancialClaim,
   pages: Map<string, Page>,
   company: CompanyIdentity,
   sourceType: SourceType | null,
 ): VerifyResult {
-  const base = baseChecks(fact, pages);
-  if ("result" in base) return base.result;
-  if (!parseMoney(fact.quote).some((f) => figureMatches(f, fact.value_low, fact.value_high))) return fail("value_mismatch");
+  const figures = parseMoney(fact.quote).filter((f) => figureMatches(f, fact.value_low, fact.value_high));
+  const q = normalizeForMatch(fact.quote);
+  const amounts = figures.map((f) => normalizeForMatch(f.original_text));
+  const beginsWithAmount = amounts.some((amount) => q.startsWith(amount));
+  const endsWithAmount = amounts.some((amount) => q.endsWith(amount));
+  let clipped = false;
+  const base = baseChecks(fact, pages, (before, after) => {
+    if ((beginsWithAmount && cutsAmountHead(q, before)) ||
+        (endsWithAmount && (AMOUNT_TAIL.test(after) || RANGE_TAIL.test(after) || MONEY_AFTER_AND.test(after)))) {
+      clipped = true;
+      return false;
+    }
+    return true;
+  });
+  if ("result" in base) return clipped ? fail("partial_money_quote") : base.result;
+  if (figures.length === 0) return fail("value_mismatch");
   const mismatch = metricCheck(fact, base.sentence, sourceType);
   if (mismatch) return mismatch;
   if (!companyCheck(fact.quote, base.sentence, base.page, company, fact.entity_name_in_source)) {

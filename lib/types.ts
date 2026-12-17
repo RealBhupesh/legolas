@@ -20,6 +20,7 @@ export type VerificationReason =
   | "unsupported_format"
   | "quote_not_found"
   | "value_mismatch"
+  | "partial_money_quote"
   | "metric_mismatch"
   | "ambiguous_metric"
   | "entity_mismatch";

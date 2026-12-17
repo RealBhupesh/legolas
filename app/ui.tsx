@@ -16,6 +16,7 @@ export const REASON_LABEL: Record<string, string> = {
   unsupported_format: "PDF or other format we can't read",
   quote_not_found: "quote is not on the page",
   value_mismatch: "number in the quote doesn't match",
+  partial_money_quote: "quote cuts off part of the amount or range",
   metric_mismatch: "quote names a different metric",
   ambiguous_metric: "quote does not tie this figure to a single metric",
   entity_mismatch: "quote is about another company",

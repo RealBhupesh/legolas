@@ -14,30 +14,30 @@ export function normalizeForMatch(s: string): string {
     .trim();
 }
 
-/**
- * Find the quote in the page text and return the sentence (or ~sentence) around it,
- * both normalized. Returns null when the quote is not present.
- */
-export function locateQuote(pageText: string, quote: string): { sentence: string } | null {
+export type QuoteBoundary = (before: string, after: string) => boolean;
+
+/** Find a normalized quote, optionally skipping occurrences whose edges cut through evidence. */
+export function locateQuote(pageText: string, quote: string, accepts?: QuoteBoundary): { sentence: string } | null {
   const text = normalizeForMatch(pageText);
   const q = normalizeForMatch(quote);
   if (q.length < 4) return null;
-  const idx = text.indexOf(q);
-  if (idx < 0) return null;
-  const end = idx + q.length;
   const windowChars = 300;
-  const before = text.slice(Math.max(0, idx - windowChars), idx);
-  const after = text.slice(end, end + windowChars);
-  // Sentence boundary: terminal punctuation followed by a space (so "$12.5" is not split).
-  // Last sentence stop that is not an abbreviation like "Inc." or "St.".
-  let lastStop = -1;
-  for (const m of before.matchAll(/(?<!\b(?:inc|co|corp|ltd|llc|st|mr|mrs|ms|dr|jr|sr|no|vs|u\.s))[.!?] /g)) {
-    lastStop = m.index ?? lastStop;
+  for (let idx = text.indexOf(q); idx >= 0; idx = text.indexOf(q, idx + 1)) {
+    const end = idx + q.length;
+    const before = text.slice(Math.max(0, idx - windowChars), idx);
+    const after = text.slice(end, end + windowChars);
+    if (accepts && !accepts(before, after)) continue;
+    // Sentence boundary: terminal punctuation followed by a space, excluding common abbreviations.
+    let lastStop = -1;
+    for (const m of before.matchAll(/(?<!\b(?:inc|co|corp|ltd|llc|st|mr|mrs|ms|dr|jr|sr|no|vs|u\.s))[.!?] /g)) {
+      lastStop = m.index ?? lastStop;
+    }
+    const startPart = lastStop >= 0 ? before.slice(lastStop + 2) : before;
+    const stopMatch = after.match(/[.!?](\s|$)/);
+    const endPart = stopMatch && stopMatch.index !== undefined ? after.slice(0, stopMatch.index + 1) : after;
+    return { sentence: startPart + q + endPart };
   }
-  const startPart = lastStop >= 0 ? before.slice(lastStop + 2) : before;
-  const stopMatch = after.match(/[.!?](\s|$)/);
-  const endPart = stopMatch && stopMatch.index !== undefined ? after.slice(0, stopMatch.index + 1) : after;
-  return { sentence: `${startPart}${q}${endPart}` };
+  return null;
 }
 
 const LEGAL_SUFFIXES = new Set([
