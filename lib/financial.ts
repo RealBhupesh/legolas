@@ -1,18 +1,14 @@
 import { CONFLICT_RATIO, STALE_YEARS } from "./config";
 import type { Criteria, FinancialFact, MarginBenchmark } from "./types";
 
-/** The year a figure refers to, from the fiscal year, as-of date or source date. */
+/** The reporting year. Publication dates are provenance, not reporting periods. */
 export function factYear(f: Pick<FinancialFact, "fiscal_year" | "as_of_date" | "source_date">): number | null {
   if (f.fiscal_year) return f.fiscal_year;
-  for (const d of [f.as_of_date, f.source_date]) {
-    if (!d) continue;
-    const y = Number(d.slice(0, 4));
-    if (Number.isFinite(y) && y > 1900) return y;
-  }
-  return null;
+  const y = Number(f.as_of_date?.slice(0, 4));
+  return Number.isFinite(y) && y > 1900 ? y : null;
 }
 
-/** Stale: the fiscal year or source date is more than 3 years before today. */
+/** Stale: the supported fiscal year or period end is more than 3 years before today. */
 export function staleFlags(
   f: Pick<FinancialFact, "fiscal_year" | "as_of_date" | "source_date">,
   today: Date,
@@ -23,7 +19,7 @@ export function staleFlags(
     // A fiscal year is treated as ending on 31 December of that year.
     return { stale: new Date(Date.UTC(f.fiscal_year, 11, 31)) < cutoff, undated: false };
   }
-  const d = f.as_of_date || f.source_date;
+  const d = f.as_of_date;
   if (d) {
     const parsed = new Date(d.length === 4 ? `${d}-12-31` : d);
     if (!Number.isNaN(parsed.getTime())) return { stale: parsed < cutoff, undated: false };

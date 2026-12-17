@@ -274,6 +274,7 @@ Rules:
 - Only extract what a page states. If a page states nothing for a field, leave it out.
 - facts: description (what the company does), service (one per distinct service line), hq_address (full street address of headquarters), operating_location (other locations or service areas), phone, ownership (independent/family/founder-owned, PE-backed, VC-backed, subsidiary of another company, public, employee-owned). Set ownership_type only for ownership facts, else not_applicable.
 - financial_facts: only revenue, EBITDA, SDE (seller's discretionary earnings, owner earnings, or "cash flow" on a business-for-sale listing) or net income figures. Never convert one metric into another and never estimate. value_low/value_high in base units (equal for a single figure). period_type: annual for a stated year, ttm for trailing twelve months, run_rate, quarterly, or unspecified. fiscal_year and as_of_date only if the quote or its sentence states them, else ''. entity_name_in_source is the business the page attributes the figure to, exactly as written.
+- When a sentence lists multiple financial metrics, quote just the exact phrase tying the claimed metric to its figure (e.g. "EBITDA of $4M"). Do not quote a bare figure or combine multiple metrics.
 - Employee counts, square footage, fleet size and similar are not financial facts.`;
 
 export async function extractFacts(

@@ -1,5 +1,6 @@
-import { quoteSupportsValue } from "./money";
-import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany } from "./text";
+import { approxEqual, parseMoney, type MoneyFigure } from "./money";
+import { verifyPeriodEvidence, type PeriodEvidence } from "./period";
+import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany, type QuoteBoundary } from "./text";
 import type {
   CompanyIdentity,
   FactField,
@@ -43,20 +44,50 @@ function mentionsMetric(text: string, metric: Metric, sourceType: SourceType | n
   return metricWordsFor(metric, sourceType).some((re) => re.test(text));
 }
 
-function otherMetricsIn(text: string, metric: Metric, sourceType: SourceType | null): Metric[] {
-  return (Object.keys(METRIC_WORDS) as Metric[]).filter(
-    (m) => m !== metric && mentionsMetric(text, m, sourceType),
-  );
+function metricsIn(text: string, sourceType: SourceType | null): Metric[] {
+  return (Object.keys(METRIC_WORDS) as Metric[]).filter((metric) => mentionsMetric(text, metric, sourceType));
 }
 
-// "net sales" is revenue, not net income; avoid "sales" inside "net income" etc.
-function metricCheck(quote: string, sentence: string, metric: Metric, sourceType: SourceType | null): boolean {
+// In a mixed-metric sentence, do not attach a number to a label just because both
+// are nearby. Recognize only tight local forms such as "EBITDA of $4M" or "$4M in EBITDA".
+const METRIC_BEFORE_FIGURE = /^\s*(?:(?:[:=]|(?:of|was|were|at|reached|totaled|totalled|stood at|amounted to)\b)\s*)?(?:(?:about|around|approximately|roughly|between)\s+)?/;
+const FIGURE_BEFORE_METRIC = /\s+(?:in|of)\s+$/;
+
+function figureMatches(figure: MoneyFigure, low: number, high: number): boolean {
+  return approxEqual(figure.low, low) && approxEqual(figure.high, high);
+}
+
+function hasLocalMetricBinding(quote: string, fact: FinancialClaim, sourceType: SourceType | null): boolean {
+  const matches = (f: MoneyFigure) => figureMatches(f, fact.value_low, fact.value_high);
+  for (const word of metricWordsFor(fact.metric, sourceType)) {
+    for (const label of quote.matchAll(new RegExp(word.source, "g"))) {
+      const after = quote.slice(label.index + label[0].length).replace(METRIC_BEFORE_FIGURE, "");
+      const next = parseMoney(after)[0];
+      if (next && after.startsWith(next.original_text) && matches(next)) return true;
+
+      const beforeLabel = quote.slice(0, label.index);
+      if (!FIGURE_BEFORE_METRIC.test(beforeLabel)) continue;
+      const before = beforeLabel.replace(FIGURE_BEFORE_METRIC, "");
+      const prev = parseMoney(before).at(-1);
+      if (prev && before.endsWith(prev.original_text) && matches(prev)) return true;
+    }
+  }
+  return false;
+}
+
+function metricCheck(fact: FinancialClaim, sentence: string, sourceType: SourceType | null): VerifyResult | null {
+  const { quote, metric } = fact;
   const q = normalizeForMatch(quote);
-  const inQuote = mentionsMetric(q, metric, sourceType);
-  const othersInQuote = otherMetricsIn(q, metric, sourceType);
-  if (inQuote) return true;
-  if (othersInQuote.length > 0) return false; // the quote names a different metric
-  return mentionsMetric(sentence, metric, sourceType);
+  const quotedMetrics = metricsIn(q, sourceType);
+  if (quotedMetrics.length && !quotedMetrics.includes(metric)) return fail("metric_mismatch");
+  if (quotedMetrics.length > 1) return fail("ambiguous_metric");
+
+  const sentenceMetrics = metricsIn(sentence, sourceType);
+  if (!sentenceMetrics.includes(metric) && !quotedMetrics.includes(metric)) return fail("metric_mismatch");
+  if (sentenceMetrics.length > 1 && !hasLocalMetricBinding(q, fact, sourceType)) {
+    return fail("ambiguous_metric");
+  }
+  return null;
 }
 
 const OTHER_BUSINESS_RE = /\b([a-z][a-z0-9&'.-]*(?:\s+[a-z][a-z0-9&'.-]*){0,4})\s+(inc|llc|corp|corporation|ltd|company|co)\b\.?/g;
@@ -116,13 +147,14 @@ interface BaseFactInput {
 function baseChecks(
   fact: BaseFactInput,
   pages: Map<string, Page>,
+  accepts?: QuoteBoundary,
 ): { result: VerifyResult } | { page: Page; sentence: string } {
   const page = fact.page_id ? pages.get(fact.page_id) : undefined;
   if (!page || (!page.text && page.text_status !== "unsupported_format")) return { result: fail("no_page") };
   if (page.text_status === "unsupported_format" || !isSupportedContentType(page.content_type)) {
     return { result: { status: "unsupported_format", reason: "unsupported_format" } };
   }
-  const located = locateQuote(page.text, fact.quote);
+  const located = locateQuote(page.text, fact.quote, accepts);
   if (!located) return { result: fail("quote_not_found") };
   return { page, sentence: located.sentence };
 }
@@ -137,23 +169,70 @@ export interface FinancialClaim extends BaseFactInput {
   value_low: number;
   value_high: number;
   entity_name_in_source?: string;
+  fiscal_year?: number | string | null;
+  as_of_date?: string | null;
 }
 
-/** Six checks in order, stopping at the first failure. */
-export function verifyFinancialFact(
+// A literal substring is not enough when the excerpt starts/ends inside the original amount.
+const AMOUNT_TAIL = /^(?:[a-z0-9]|[.,]\d|\s+(?:thousand|million|billion|mil|mm|mn|bn|k|m|b)\b)/;
+const RANGE_TAIL = /^\s*(?:-|to\b)\s*(?:(?:us\s?|ca?\s?|a\s?)?\$|[€£]|(?:usd|cad|aud|eur|gbp)\s*)?\s*\d/;
+// "and 12 employees" is not a range. After "and" require the second endpoint to look like money.
+const MONEY_AFTER_AND = /^\s+and\s+(?:(?:(?:us\s?|ca?\s?|a\s?)?\$|[€£]|(?:usd|cad|aud|eur|gbp)\s*)\s*\d|\d[\d,.]*\s*(?:thousand|million|billion|mil|mm|mn|bn|k|m|b)\b)/;
+const RANGE_HEAD = /(?:\s*-\s*|\s+(?:to|and)\s+)$/;
+
+function followsRangeStart(before: string): boolean {
+  const sep = before.match(RANGE_HEAD);
+  if (!sep) return false;
+  const left = before.slice(0, -sep[0].length).trimEnd();
+  const preceding = parseMoney(left).at(-1);
+  return preceding !== undefined && left.endsWith(normalizeForMatch(preceding.original_text));
+}
+
+function cutsAmountHead(q: string, before: string): boolean {
+  if (/[+-]$/.test(before)) return true;
+  if (/^\d/.test(q) && /(?:\d[.,]?|[$€£]\s*|\b(?:usd|cad|aud|eur|gbp)\s*)$/.test(before)) return true;
+  if (/^\$/.test(q) && /\b(?:us|ca|a|c)$/.test(before)) return true;
+  return followsRangeStart(before);
+}
+
+/** Verify the amount and reporting period separately; an undated amount can still be stated. */
+export function verifyFinancialEvidence(
   fact: FinancialClaim,
   pages: Map<string, Page>,
   company: CompanyIdentity,
   sourceType: SourceType | null,
-): VerifyResult {
-  const base = baseChecks(fact, pages);
-  if ("result" in base) return base.result;
-  if (!quoteSupportsValue(fact.quote, fact.value_low, fact.value_high)) return fail("value_mismatch");
-  if (!metricCheck(fact.quote, base.sentence, fact.metric, sourceType)) return fail("metric_mismatch");
+): VerifyResult & PeriodEvidence {
+  const withoutDate = (v: VerifyResult): VerifyResult & PeriodEvidence => ({ ...v, fiscal_year: null, as_of_date: null });
+  const figures = parseMoney(fact.quote).filter((f) => figureMatches(f, fact.value_low, fact.value_high));
+  const q = normalizeForMatch(fact.quote);
+  const amounts = figures.map((f) => normalizeForMatch(f.original_text));
+  const beginsWithAmount = amounts.some((amount) => q.startsWith(amount));
+  const endsWithAmount = amounts.some((amount) => q.endsWith(amount));
+  let clipped = false;
+  const base = baseChecks(fact, pages, (before, after) => {
+    if ((beginsWithAmount && cutsAmountHead(q, before)) ||
+        (endsWithAmount && (AMOUNT_TAIL.test(after) || RANGE_TAIL.test(after) || MONEY_AFTER_AND.test(after)))) {
+      clipped = true;
+      return false;
+    }
+    return true;
+  });
+  if ("result" in base) return withoutDate(clipped ? fail("partial_money_quote") : base.result);
+  if (figures.length === 0) return withoutDate(fail("value_mismatch"));
+  const mismatch = metricCheck(fact, base.sentence, sourceType);
+  if (mismatch) return withoutDate(mismatch);
   if (!companyCheck(fact.quote, base.sentence, base.page, company, fact.entity_name_in_source)) {
-    return fail("entity_mismatch");
+    return withoutDate(fail("entity_mismatch"));
   }
-  return PASS;
+  return { ...PASS, ...verifyPeriodEvidence(fact.quote, base.sentence, fact.fiscal_year, fact.as_of_date) };
+}
+
+/** Amount-only verification for callers that do not use reporting dates. */
+export function verifyFinancialFact(
+  fact: FinancialClaim, pages: Map<string, Page>, company: CompanyIdentity, sourceType: SourceType | null,
+): VerifyResult {
+  const { status, reason } = verifyFinancialEvidence(fact, pages, company, sourceType);
+  return { status, reason };
 }
 
 /** About facts (services, address, ownership...): page, format, quote and company checks. */

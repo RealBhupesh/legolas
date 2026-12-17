@@ -11,7 +11,7 @@ import { normalizeStateCode } from "./geo";
 import { DeadlineError, LimitError } from "./limits";
 import { scoreCompany } from "./score";
 import { normalizeName, siteNamesCompany } from "./text";
-import { isSupportedContentType, verifyAboutFact, verifyFinancialFact } from "./verify";
+import { isSupportedContentType, verifyAboutFact, verifyFinancialEvidence } from "./verify";
 import { classifySource } from "./sources";
 import type { Criteria, Page } from "./types";
 import type { Db } from "./db";
@@ -197,8 +197,10 @@ async function processCompany(db: Db, runId: string, criteria: Criteria, p: repo
 export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
   const done = await repo.doneCompanies(db, runId);
   const dedupeInput: DedupeCompany[] = [];
+  const evidence = new Map<string, Awaited<ReturnType<typeof repo.loadEvidence>>>();
   for (const c of done) {
     const ev = await repo.loadEvidence(db, runId, c.company_id);
+    evidence.set(c.company_id, ev);
     // Identity check: the site's homepage must name the company before its domain counts as
     // the company's own (a guessed URL or a directory listing must not lend its text).
     if (c.primary_domain) {
@@ -222,13 +224,21 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
     });
   }
   const d = dedupeCompanies(dedupeInput);
-  for (const m of d.merges) await repo.applyMerge(db, runId, m.kept_company_id, m.merged_company_id, m.matched_key);
+  for (const m of d.merges) {
+    await repo.applyMerge(db, runId, m.kept_company_id, m.merged_company_id, m.matched_key);
+    // The survivor must see the evidence moved by applyMerge (including facts from chained merges).
+    evidence.delete(m.kept_company_id);
+    evidence.delete(m.merged_company_id);
+  }
 
   const benchmark = await repo.getBenchmark(db, criteria.industry_key);
   for (const c of done) {
     if (d.mergedInto.has(c.company_id)) continue;
     await repo.deleteEstimates(db, runId, c.company_id);
-    const ev = await repo.loadEvidence(db, runId, c.company_id);
+    const ev = evidence.get(c.company_id) ?? await repo.loadEvidence(db, runId, c.company_id);
+    evidence.delete(c.company_id);
+    // Cached evidence predates deleteEstimates; never reinsert an old calculation.
+    const sourceFinancial = ev.financial.filter((f) => f.source_type !== "our_calculation");
     // Re-verify about-facts against the stored text, so rule changes apply to earlier batches.
     const identity = { id: c.company_id, display_name: c.display_name, aliases: c.aliases ?? [], primary_domain: c.primary_domain };
     for (const f of ev.facts) {
@@ -239,22 +249,24 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
         f.verification_reason = v.reason;
       }
     }
-    for (const f of ev.financial) {
-      if (f.source_type === "our_calculation") continue;
+    for (const f of sourceFinancial) {
       const page = f.page_id ? ev.pages.get(f.page_id) : undefined;
       const { sourceType, fromModel } = classifySource(page, identity, f.quote, f.source_type_suggested);
-      const v = verifyFinancialFact(
-        { page_id: f.page_id, quote: f.quote, metric: f.metric, value_low: f.value_low, value_high: f.value_high, entity_name_in_source: f.entity_name_in_source },
+      const v = verifyFinancialEvidence(
+        { page_id: f.page_id, quote: f.quote, metric: f.metric, value_low: f.value_low, value_high: f.value_high, entity_name_in_source: f.entity_name_in_source,
+          fiscal_year: f.fiscal_year, as_of_date: f.as_of_date },
         ev.pages,
         identity,
         sourceType,
       );
       f.source_type = sourceType;
       f.source_type_from_model = fromModel;
+      f.fiscal_year = v.fiscal_year;
+      f.as_of_date = v.as_of_date;
       f.verification_status = v.status;
       f.verification_reason = v.reason;
     }
-    const reflagged = applyFinancialFlags(ev.financial, new Date());
+    const reflagged = applyFinancialFlags(sourceFinancial, new Date());
     await repo.saveFacts(db, runId, [], reflagged);
     const financial = [...reflagged];
     const est = estimateEbitda(financial, criteria, benchmark, () => newId("f_"));
