@@ -11,7 +11,7 @@ import { normalizeStateCode } from "./geo";
 import { DeadlineError, LimitError } from "./limits";
 import { scoreCompany } from "./score";
 import { normalizeName, siteNamesCompany } from "./text";
-import { isSupportedContentType, verifyAboutFact, verifyFinancialFact } from "./verify";
+import { isSupportedContentType, verifyAboutFact, verifyFinancialEvidence } from "./verify";
 import { classifySource } from "./sources";
 import type { Criteria, Page } from "./types";
 import type { Db } from "./db";
@@ -252,14 +252,17 @@ export async function rescoreRun(db: Db, runId: string, criteria: Criteria) {
     for (const f of sourceFinancial) {
       const page = f.page_id ? ev.pages.get(f.page_id) : undefined;
       const { sourceType, fromModel } = classifySource(page, identity, f.quote, f.source_type_suggested);
-      const v = verifyFinancialFact(
-        { page_id: f.page_id, quote: f.quote, metric: f.metric, value_low: f.value_low, value_high: f.value_high, entity_name_in_source: f.entity_name_in_source },
+      const v = verifyFinancialEvidence(
+        { page_id: f.page_id, quote: f.quote, metric: f.metric, value_low: f.value_low, value_high: f.value_high, entity_name_in_source: f.entity_name_in_source,
+          fiscal_year: f.fiscal_year, as_of_date: f.as_of_date },
         ev.pages,
         identity,
         sourceType,
       );
       f.source_type = sourceType;
       f.source_type_from_model = fromModel;
+      f.fiscal_year = v.fiscal_year;
+      f.as_of_date = v.as_of_date;
       f.verification_status = v.status;
       f.verification_reason = v.reason;
     }

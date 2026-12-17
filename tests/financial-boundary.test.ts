@@ -49,9 +49,9 @@ describe("financial amount boundaries", () => {
     });
   });
 
-  it("keeps a reported amount with sentence punctuation", () => {
+  it("keeps the amount at a sentence boundary without borrowing an adjacent year", () => {
     expect(evaluate("EBITDA was $6,000,000. This was the 2025 result.", "EBITDA was $6,000,000", 6e6)).toMatchObject({
-      status: "source_states", group: "confirmed",
+      status: "source_states", group: "needs_checking", points: 15,
     });
   });
 

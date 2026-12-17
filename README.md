@@ -63,7 +63,7 @@ A fact passes only if the stored page text supports it. Checks run in order and 
 5. The quote or its sentence names the claimed metric (`metric_mismatch` otherwise). Mixed-metric evidence is left unverified (`ambiguous_metric`) unless the quote isolates one metric and directly ties it to the figure, e.g. "EBITDA of $4M". "Cash flow" counts as SDE only on broker listings.
 6. The quote or its sentence names the company, or the page is on the company's own domain and names no other business (`entity_mismatch`).
 
-A pass is shown as **Source states**, never "true". Search snippets never verify anything.
+A pass is shown as **Source states**, never "true". Search snippets never verify anything. An amount can pass without a verified reporting period. A proposed fiscal year or period-end date must be explicit and unambiguous in the same quote or enclosing statement. The publication date is kept as provenance but never makes an undated result current.
 
 ## Scoring
 

@@ -1,4 +1,5 @@
 import { approxEqual, parseMoney, type MoneyFigure } from "./money";
+import { verifyPeriodEvidence, type PeriodEvidence } from "./period";
 import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany, type QuoteBoundary } from "./text";
 import type {
   CompanyIdentity,
@@ -168,6 +169,8 @@ export interface FinancialClaim extends BaseFactInput {
   value_low: number;
   value_high: number;
   entity_name_in_source?: string;
+  fiscal_year?: number | string | null;
+  as_of_date?: string | null;
 }
 
 // A literal substring is not enough when the excerpt starts/ends inside the original amount.
@@ -192,13 +195,14 @@ function cutsAmountHead(q: string, before: string): boolean {
   return followsRangeStart(before);
 }
 
-/** Verify the complete amount, metric and entity in stored evidence. */
-export function verifyFinancialFact(
+/** Verify the amount and reporting period separately; an undated amount can still be stated. */
+export function verifyFinancialEvidence(
   fact: FinancialClaim,
   pages: Map<string, Page>,
   company: CompanyIdentity,
   sourceType: SourceType | null,
-): VerifyResult {
+): VerifyResult & PeriodEvidence {
+  const withoutDate = (v: VerifyResult): VerifyResult & PeriodEvidence => ({ ...v, fiscal_year: null, as_of_date: null });
   const figures = parseMoney(fact.quote).filter((f) => figureMatches(f, fact.value_low, fact.value_high));
   const q = normalizeForMatch(fact.quote);
   const amounts = figures.map((f) => normalizeForMatch(f.original_text));
@@ -213,14 +217,22 @@ export function verifyFinancialFact(
     }
     return true;
   });
-  if ("result" in base) return clipped ? fail("partial_money_quote") : base.result;
-  if (figures.length === 0) return fail("value_mismatch");
+  if ("result" in base) return withoutDate(clipped ? fail("partial_money_quote") : base.result);
+  if (figures.length === 0) return withoutDate(fail("value_mismatch"));
   const mismatch = metricCheck(fact, base.sentence, sourceType);
-  if (mismatch) return mismatch;
+  if (mismatch) return withoutDate(mismatch);
   if (!companyCheck(fact.quote, base.sentence, base.page, company, fact.entity_name_in_source)) {
-    return fail("entity_mismatch");
+    return withoutDate(fail("entity_mismatch"));
   }
-  return PASS;
+  return { ...PASS, ...verifyPeriodEvidence(fact.quote, base.sentence, fact.fiscal_year, fact.as_of_date) };
+}
+
+/** Amount-only verification for callers that do not use reporting dates. */
+export function verifyFinancialFact(
+  fact: FinancialClaim, pages: Map<string, Page>, company: CompanyIdentity, sourceType: SourceType | null,
+): VerifyResult {
+  const { status, reason } = verifyFinancialEvidence(fact, pages, company, sourceType);
+  return { status, reason };
 }
 
 /** About facts (services, address, ownership...): page, format, quote and company checks. */

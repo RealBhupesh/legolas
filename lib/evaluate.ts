@@ -2,7 +2,7 @@ import type { FactsExtraction } from "./ai/schemas";
 import { applyFinancialFlags } from "./financial";
 import { parseMoney } from "./money";
 import { classifySource, currencyFor } from "./sources";
-import { verifyAboutFact, verifyFinancialFact } from "./verify";
+import { verifyAboutFact, verifyFinancialEvidence } from "./verify";
 import type { CompanyFact, CompanyIdentity, FinancialFact, OwnershipType, Page, SourceType } from "./types";
 
 /**
@@ -42,7 +42,7 @@ export function evaluateExtraction(
     const pageId = localToPageId.get(f.page_id) ?? f.page_id;
     const page = pages.get(pageId);
     const { sourceType, fromModel } = classifySource(page, company, f.quote, f.source_type_suggestion as SourceType);
-    const v = verifyFinancialFact(
+    const v = verifyFinancialEvidence(
       {
         page_id: pageId,
         quote: f.quote,
@@ -50,6 +50,8 @@ export function evaluateExtraction(
         value_low: f.value_low,
         value_high: f.value_high,
         entity_name_in_source: f.entity_name_in_source,
+        fiscal_year: f.fiscal_year,
+        as_of_date: f.as_of_date,
       },
       pages,
       company,
@@ -60,7 +62,6 @@ export function evaluateExtraction(
       (m) => Math.abs(m.low - f.value_low) <= Math.max(1, f.value_low * 0.01),
     );
     const currency = currencyFor(parsed?.currency ?? null, page, companyState);
-    const fy = /^\d{4}$/.test(f.fiscal_year) ? Number(f.fiscal_year) : null;
     return {
       id: newId(),
       company_id: company.id,
@@ -72,8 +73,8 @@ export function evaluateExtraction(
       currency,
       original_text: f.original_text,
       period_type: f.period_type,
-      fiscal_year: fy,
-      as_of_date: /^\d{4}-\d{2}-\d{2}$/.test(f.as_of_date) ? f.as_of_date : null,
+      fiscal_year: v.fiscal_year,
+      as_of_date: v.as_of_date,
       source_date: page?.source_date ?? null,
       source_type: sourceType,
       source_type_suggested: f.source_type_suggestion as SourceType,
