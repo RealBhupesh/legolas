@@ -1,4 +1,4 @@
-import { quoteSupportsValue } from "./money";
+import { approxEqual, parseMoney, type MoneyFigure } from "./money";
 import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany } from "./text";
 import type {
   CompanyIdentity,
@@ -43,20 +43,50 @@ function mentionsMetric(text: string, metric: Metric, sourceType: SourceType | n
   return metricWordsFor(metric, sourceType).some((re) => re.test(text));
 }
 
-function otherMetricsIn(text: string, metric: Metric, sourceType: SourceType | null): Metric[] {
-  return (Object.keys(METRIC_WORDS) as Metric[]).filter(
-    (m) => m !== metric && mentionsMetric(text, m, sourceType),
-  );
+function metricsIn(text: string, sourceType: SourceType | null): Metric[] {
+  return (Object.keys(METRIC_WORDS) as Metric[]).filter((metric) => mentionsMetric(text, metric, sourceType));
 }
 
-// "net sales" is revenue, not net income; avoid "sales" inside "net income" etc.
-function metricCheck(quote: string, sentence: string, metric: Metric, sourceType: SourceType | null): boolean {
+// In a mixed-metric sentence, do not attach a number to a label just because both
+// are nearby. Recognize only tight local forms such as "EBITDA of $4M" or "$4M in EBITDA".
+const METRIC_BEFORE_FIGURE = /^\s*(?:(?:[:=]|(?:of|was|were|at|reached|totaled|totalled|stood at|amounted to)\b)\s*)?(?:(?:about|around|approximately|roughly|between)\s+)?/;
+const FIGURE_BEFORE_METRIC = /\s+(?:in|of)\s+$/;
+
+function figureMatches(figure: MoneyFigure, low: number, high: number): boolean {
+  return approxEqual(figure.low, low) && approxEqual(figure.high, high);
+}
+
+function hasLocalMetricBinding(quote: string, fact: FinancialClaim, sourceType: SourceType | null): boolean {
+  const matches = (f: MoneyFigure) => figureMatches(f, fact.value_low, fact.value_high);
+  for (const word of metricWordsFor(fact.metric, sourceType)) {
+    for (const label of quote.matchAll(new RegExp(word.source, "g"))) {
+      const after = quote.slice(label.index + label[0].length).replace(METRIC_BEFORE_FIGURE, "");
+      const next = parseMoney(after)[0];
+      if (next && after.startsWith(next.original_text) && matches(next)) return true;
+
+      const beforeLabel = quote.slice(0, label.index);
+      if (!FIGURE_BEFORE_METRIC.test(beforeLabel)) continue;
+      const before = beforeLabel.replace(FIGURE_BEFORE_METRIC, "");
+      const prev = parseMoney(before).at(-1);
+      if (prev && before.endsWith(prev.original_text) && matches(prev)) return true;
+    }
+  }
+  return false;
+}
+
+function metricCheck(fact: FinancialClaim, sentence: string, sourceType: SourceType | null): VerifyResult | null {
+  const { quote, metric } = fact;
   const q = normalizeForMatch(quote);
-  const inQuote = mentionsMetric(q, metric, sourceType);
-  const othersInQuote = otherMetricsIn(q, metric, sourceType);
-  if (inQuote) return true;
-  if (othersInQuote.length > 0) return false; // the quote names a different metric
-  return mentionsMetric(sentence, metric, sourceType);
+  const quotedMetrics = metricsIn(q, sourceType);
+  if (quotedMetrics.length && !quotedMetrics.includes(metric)) return fail("metric_mismatch");
+  if (quotedMetrics.length > 1) return fail("ambiguous_metric");
+
+  const sentenceMetrics = metricsIn(sentence, sourceType);
+  if (!sentenceMetrics.includes(metric) && !quotedMetrics.includes(metric)) return fail("metric_mismatch");
+  if (sentenceMetrics.length > 1 && !hasLocalMetricBinding(q, fact, sourceType)) {
+    return fail("ambiguous_metric");
+  }
+  return null;
 }
 
 const OTHER_BUSINESS_RE = /\b([a-z][a-z0-9&'.-]*(?:\s+[a-z][a-z0-9&'.-]*){0,4})\s+(inc|llc|corp|corporation|ltd|company|co)\b\.?/g;
@@ -148,8 +178,9 @@ export function verifyFinancialFact(
 ): VerifyResult {
   const base = baseChecks(fact, pages);
   if ("result" in base) return base.result;
-  if (!quoteSupportsValue(fact.quote, fact.value_low, fact.value_high)) return fail("value_mismatch");
-  if (!metricCheck(fact.quote, base.sentence, fact.metric, sourceType)) return fail("metric_mismatch");
+  if (!parseMoney(fact.quote).some((f) => figureMatches(f, fact.value_low, fact.value_high))) return fail("value_mismatch");
+  const mismatch = metricCheck(fact, base.sentence, sourceType);
+  if (mismatch) return mismatch;
   if (!companyCheck(fact.quote, base.sentence, base.page, company, fact.entity_name_in_source)) {
     return fail("entity_mismatch");
   }

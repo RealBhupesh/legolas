@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import type { FactsExtraction } from "@/lib/ai/schemas";
+import { evaluateExtraction } from "@/lib/evaluate";
+import { scoreCompany } from "@/lib/score";
+import { ACME, criteria, page, pagesMap } from "./fixtures/builders";
+
+const mixedText = "Acme Heating & Air reported revenue of $6 million and EBITDA of $800,000 in 2025.";
+const today = new Date("2026-11-25T00:00:00Z");
+
+function evaluate(quote: string, value: number, text = mixedText, metric: "revenue" | "ebitda" = "ebitda") {
+  const p = page({ id: "stored-page", text });
+  const pages = pagesMap(p);
+  const extraction: FactsExtraction = {
+    entity_name: ACME.display_name, aliases: [], hq_city: "Dayton", hq_state: "OH",
+    facts: [],
+    financial_facts: [{
+      page_id: "p1", entity_name_in_source: ACME.display_name, quote,
+      metric, adjusted: false, value_low: value, value_high: value,
+      original_text: "", period_type: "annual", fiscal_year: "2025", as_of_date: "",
+      source_type_suggestion: "company_reported",
+    }],
+  };
+  const { facts, financial } = evaluateExtraction(
+    extraction, pages, new Map([["p1", p.id]]), ACME, "OH", () => "financial-claim", today,
+  );
+  const score = scoreCompany({ company: ACME, facts, financial, pages, criteria: criteria() });
+  return { claim: financial[0], group: score.group, size: score.parts.find((p) => p.key === "size")?.points };
+}
+
+describe("independent attribution of financial evidence", () => {
+  it.each([
+    mixedText,
+    "$6 million",
+    "$6 million and EBITDA",
+    "$6 million and EBITDA of $800,000",
+  ])("abstains instead of assigning the revenue figure to EBITDA: %s", (quote) => {
+    const result = evaluate(quote, 6e6);
+    expect(result.claim).toMatchObject({ verification_status: "unverified", verification_reason: "ambiguous_metric" });
+    expect(result).toMatchObject({ group: "needs_checking", size: 0 });
+  });
+
+  it("does not mistake the prefix of a different amount for its own figure", () => {
+    const result = evaluate(
+      "$600,000 and EBITDA $600,000,000", 600_000,
+      "Acme Heating & Air reported revenue of $600,000 and EBITDA $600,000,000 in 2025.",
+    );
+    expect(result.claim).toMatchObject({ verification_status: "unverified", verification_reason: "ambiguous_metric" });
+  });
+
+  it("still verifies a narrow metric-and-amount quote in a mixed sentence", () => {
+    const result = evaluate("EBITDA of $800,000", 800_000);
+    expect(result.claim.verification_status).toBe("source_states");
+    expect(result.group).toBe("outside");
+  });
+
+  it("accepts a clear amount-before-label quote in a mixed sentence", () => {
+    const result = evaluate(
+      "$6 million in revenue", 6e6,
+      "Acme Heating & Air reported $6 million in revenue and $800,000 in EBITDA in 2025.", "revenue",
+    );
+    expect(result.claim.verification_status).toBe("source_states");
+  });
+
+  it("preserves amount-only quotes when the enclosing sentence names only one metric", () => {
+    const result = evaluate(
+      "$6 million", 6e6,
+      "Acme Heating & Air reported EBITDA of $6 million in 2025.",
+    );
+    expect(result.claim.verification_status).toBe("source_states");
+    expect(result).toMatchObject({ group: "confirmed", size: 35 });
+  });
+
+  it("does not relabel an explicit revenue-only quote as ambiguous EBITDA evidence", () => {
+    expect(evaluate("revenue of $6 million", 6e6).claim.verification_reason).toBe("metric_mismatch");
+  });
+});

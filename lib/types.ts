@@ -21,6 +21,7 @@ export type VerificationReason =
   | "quote_not_found"
   | "value_mismatch"
   | "metric_mismatch"
+  | "ambiguous_metric"
   | "entity_mismatch";
 
 export const OWNERSHIP_TYPES = [
