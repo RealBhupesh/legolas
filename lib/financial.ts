@@ -41,7 +41,7 @@ function periodsOverlap(a: FinancialFact, b: FinancialFact): boolean {
 
 /**
  * Conflict: two source_states facts with the same metric and overlapping periods differ by
- * more than 25%. Returns the ids of every fact in a conflicting pair.
+ * more than 25% or disagree on sign. Returns the ids of every fact in a conflicting pair.
  */
 export function conflictingIds(facts: FinancialFact[]): Set<string> {
   const out = new Set<string>();
@@ -54,10 +54,10 @@ export function conflictingIds(facts: FinancialFact[]): Set<string> {
       const b = eligible[j];
       if (a.metric !== b.metric || a.currency !== b.currency) continue;
       if (!periodsOverlap(a, b)) continue;
-      const lo = Math.min(mid(a), mid(b));
-      const hi = Math.max(mid(a), mid(b));
-      if (lo <= 0) continue;
-      if ((hi - lo) / lo > CONFLICT_RATIO) {
+      const x = mid(a);
+      const y = mid(b);
+      const reference = Math.min(Math.abs(x), Math.abs(y));
+      if (Math.sign(x) !== Math.sign(y) || Math.abs(x - y) > CONFLICT_RATIO * reference) {
         out.add(a.id);
         out.add(b.id);
       }

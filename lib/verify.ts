@@ -1,4 +1,4 @@
-import { approxEqual, parseMoney, type MoneyFigure } from "./money";
+import { approxEqual, normalizeMoneyDashContext, parseMoney, type MoneyFigure } from "./money";
 import { verifyPeriodEvidence, type PeriodEvidence } from "./period";
 import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany, type QuoteBoundary } from "./text";
 import type {
@@ -77,7 +77,7 @@ function hasLocalMetricBinding(quote: string, fact: FinancialClaim, sourceType: 
 
 function metricCheck(fact: FinancialClaim, sentence: string, sourceType: SourceType | null): VerifyResult | null {
   const { quote, metric } = fact;
-  const q = normalizeForMatch(quote);
+  const q = normalizeFinancialQuote(quote);
   const quotedMetrics = metricsIn(q, sourceType);
   if (quotedMetrics.length && !quotedMetrics.includes(metric)) return fail("metric_mismatch");
   if (quotedMetrics.length > 1) return fail("ambiguous_metric");
@@ -148,13 +148,14 @@ function baseChecks(
   fact: BaseFactInput,
   pages: Map<string, Page>,
   accepts?: QuoteBoundary,
+  normalize?: (text: string) => string,
 ): { result: VerifyResult } | { page: Page; sentence: string } {
   const page = fact.page_id ? pages.get(fact.page_id) : undefined;
   if (!page || (!page.text && page.text_status !== "unsupported_format")) return { result: fail("no_page") };
   if (page.text_status === "unsupported_format" || !isSupportedContentType(page.content_type)) {
     return { result: { status: "unsupported_format", reason: "unsupported_format" } };
   }
-  const located = locateQuote(page.text, fact.quote, accepts);
+  const located = locateQuote(page.text, fact.quote, accepts, normalize);
   if (!located) return { result: fail("quote_not_found") };
   return { page, sentence: located.sentence };
 }
@@ -173,6 +174,10 @@ export interface FinancialClaim extends BaseFactInput {
   as_of_date?: string | null;
 }
 
+function normalizeFinancialQuote(text: string): string {
+  return normalizeForMatch(normalizeMoneyDashContext(text));
+}
+
 // A literal substring is not enough when the excerpt starts/ends inside the original amount.
 const AMOUNT_TAIL = /^(?:[a-z0-9]|[.,]\d|\s+(?:thousand|million|billion|mil|mm|mn|bn|k|m|b)\b)/;
 const RANGE_TAIL = /^\s*(?:-|to\b)\s*(?:(?:us\s?|ca?\s?|a\s?)?\$|[€£]|(?:usd|cad|aud|eur|gbp)\s*)?\s*\d/;
@@ -189,7 +194,7 @@ function followsRangeStart(before: string): boolean {
 }
 
 function cutsAmountHead(q: string, before: string): boolean {
-  if (/[+-]$/.test(before)) return true;
+  if (/[+-]\s*$/.test(before)) return true;
   if (/^\d/.test(q) && /(?:\d[.,]?|[$€£]\s*|\b(?:usd|cad|aud|eur|gbp)\s*)$/.test(before)) return true;
   if (/^\$/.test(q) && /\b(?:us|ca|a|c)$/.test(before)) return true;
   return followsRangeStart(before);
@@ -204,19 +209,22 @@ export function verifyFinancialEvidence(
 ): VerifyResult & PeriodEvidence {
   const withoutDate = (v: VerifyResult): VerifyResult & PeriodEvidence => ({ ...v, fiscal_year: null, as_of_date: null });
   const figures = parseMoney(fact.quote).filter((f) => figureMatches(f, fact.value_low, fact.value_high));
-  const q = normalizeForMatch(fact.quote);
-  const amounts = figures.map((f) => normalizeForMatch(f.original_text));
+  const q = normalizeFinancialQuote(fact.quote);
+  const amounts = figures.map((f) => normalizeFinancialQuote(f.original_text));
   const beginsWithAmount = amounts.some((amount) => q.startsWith(amount));
   const endsWithAmount = amounts.some((amount) => q.endsWith(amount));
+  const unsigned = fact.value_low >= 0 && fact.value_high >= 0;
   let clipped = false;
   const base = baseChecks(fact, pages, (before, after) => {
-    if ((beginsWithAmount && cutsAmountHead(q, before)) ||
+    const clippedParenthesis = unsigned && ((beginsWithAmount && /\(\s*$/.test(before)) ||
+      (endsWithAmount && /^\s*\)/.test(after)));
+    if (clippedParenthesis || (beginsWithAmount && cutsAmountHead(q, before)) ||
         (endsWithAmount && (AMOUNT_TAIL.test(after) || RANGE_TAIL.test(after) || MONEY_AFTER_AND.test(after)))) {
       clipped = true;
       return false;
     }
     return true;
-  });
+  }, normalizeFinancialQuote);
   if ("result" in base) return withoutDate(clipped ? fail("partial_money_quote") : base.result);
   if (figures.length === 0) return withoutDate(fail("value_mismatch"));
   const mismatch = metricCheck(fact, base.sentence, sourceType);

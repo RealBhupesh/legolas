@@ -1,6 +1,6 @@
 import type { FactsExtraction } from "./ai/schemas";
 import { applyFinancialFlags } from "./financial";
-import { parseMoney } from "./money";
+import { approxEqual, parseMoney } from "./money";
 import { classifySource, currencyFor } from "./sources";
 import { verifyAboutFact, verifyFinancialEvidence } from "./verify";
 import type { CompanyFact, CompanyIdentity, FinancialFact, OwnershipType, Page, SourceType } from "./types";
@@ -59,7 +59,7 @@ export function evaluateExtraction(
     );
     // Currency comes from the quote's own marker, never from the model.
     const parsed = parseMoney(f.quote).find(
-      (m) => Math.abs(m.low - f.value_low) <= Math.max(1, f.value_low * 0.01),
+      (m) => approxEqual(m.low, f.value_low) && approxEqual(m.high, f.value_high),
     );
     const currency = currencyFor(parsed?.currency ?? null, page, companyState);
     return {
