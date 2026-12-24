@@ -17,6 +17,7 @@ export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return json({ error: "bad origin" }, 403);
   const input = ThesisInput.safeParse(await req.json().catch(() => null));
   if (!input.success) return json({ error: "thesis must be 5 to 500 characters" }, 400);
+  if (!process.env.GROQ_API_KEY) return json({ error: "Reading a thesis needs a Groq key. Ask your admin to set GROQ_API_KEY." }, 503);
   const db = await getDb();
   try {
     const criteria = await parseThesis({ runId: null, deadline: Date.now() + 30_000, usage: usageStore(db) }, input.data.thesis);

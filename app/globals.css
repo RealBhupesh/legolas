@@ -1,74 +1,106 @@
 @import "tailwindcss";
 
+/* One set of tokens; light-dark() picks the side from color-scheme, which data-theme overrides. */
 :root {
-  --bg: #f3f5f4;
-  --panel: #ffffff;
-  --ink: #17211e;
-  --muted: #5d6a66;
-  --rule: #d8dedb;
-  --rule-strong: #b9c3bf;
-  --accent: #0e5c58;
-  --accent-ink: #ffffff;
-  --ok: #2c6b3c;
-  --ok-bg: #e4f1e6;
-  --warn: #8a5300;
-  --warn-bg: #fbefd9;
-  --off: #616865;
-  --off-bg: #eceeed;
-  --bad: #9b2c2c;
-  --bad-bg: #f8e4e2;
-  /* score bar segments */
-  --s-size: #0e5c58;
-  --s-industry: #3f7f9f;
-  --s-location: #7a6aa8;
-  --s-evidence: #b07a2a;
-  --s-ownership: #8a8f5a;
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #121514);
+  --side: light-dark(#f7f8f8, #0d0f0e);
+  --panel: light-dark(#ffffff, #181c1a);
+  --hover: light-dark(#f4f6f5, #1e2321);
+  --ink: light-dark(#1a2421, #e8edeb);
+  --muted: light-dark(#5c6965, #97a39f);
+  --rule: light-dark(#e6eae8, #262c2a);
+  --rule-strong: light-dark(#cfd6d3, #3a4340);
+  --accent: light-dark(#0a6b58, #4cc2a5);
+  --accent-ink: light-dark(#ffffff, #06231c);
+  --accent-bg: light-dark(#e6f3ef, #15302a);
+  --ok: light-dark(#1f6b3a, #86d3a0);
+  --ok-bg: light-dark(#e6f4ea, #17301f);
+  --warn: light-dark(#865000, #ecbf78);
+  --warn-bg: light-dark(#fdf2dc, #35290f);
+  --off: light-dark(#5c6965, #a3adaa);
+  --off-bg: light-dark(#eef1f0, #252b29);
+  --bad: light-dark(#a92b2b, #f2a09c);
+  --bad-bg: light-dark(#fbeaea, #3a1d1c);
+  --shadow: 0 1px 2px light-dark(rgb(20 40 34 / .06), rgb(0 0 0 / .4));
+  --shadow-pop: 0 0 0 1px var(--rule), 0 12px 32px -8px light-dark(rgb(20 40 34 / .22), rgb(0 0 0 / .7));
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111715;
-    --panel: #18201d;
-    --ink: #e3ebe7;
-    --muted: #93a39d;
-    --rule: #2b3632;
-    --rule-strong: #3d4a45;
-    --accent: #4fb3aa;
-    --accent-ink: #0b1513;
-    --ok: #8fd19e;
-    --ok-bg: #1d3324;
-    --warn: #f0c27a;
-    --warn-bg: #3a2c14;
-    --off: #a3aaa7;
-    --off-bg: #252d2a;
-    --bad: #f0a3a0;
-    --bad-bg: #3b1f1e;
-    --s-size: #4fb3aa;
-    --s-industry: #6fa9c8;
-    --s-location: #a596d4;
-    --s-evidence: #d6a456;
-    --s-ownership: #b3b87f;
-  }
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+
+@layer base {
+  html, body { background: var(--bg); color: var(--ink); }
+  body { font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); text-underline-offset: 2px; }
+  a:hover { text-decoration: underline; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+  h1 { font-size: 1.5rem; line-height: 1.25; font-weight: 600; letter-spacing: -.02em; text-wrap: balance; }
+  h2 { font-size: 1rem; line-height: 1.4; font-weight: 600; letter-spacing: -.01em; }
+  h3 { font-size: .8125rem; font-weight: 600; }
 }
 
-html, body { background: var(--bg); color: var(--ink); }
-body { font-feature-settings: "tnum" 1, "cv11" 1; }
-a { color: var(--accent); }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Layered so Tailwind utilities on the same element win. */
+@layer components {
+  .panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; }
+  .pop { background: var(--panel); border-radius: 10px; box-shadow: var(--shadow-pop); }
+  .muted { color: var(--muted); }
+  .rule { border-color: var(--rule); }
 
-.panel { background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; }
-.muted { color: var(--muted); }
-.rule { border-color: var(--rule); }
-.btn { display: inline-flex; align-items: center; gap: .4rem; border-radius: 5px; padding: .4rem .8rem; font-weight: 500; font-size: .875rem; border: 1px solid var(--rule-strong); background: var(--panel); color: var(--ink); cursor: pointer; }
-.btn:hover:not(:disabled) { border-color: var(--accent); }
-.btn:disabled { opacity: .5; cursor: not-allowed; }
-.btn-primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.input { border: 1px solid var(--rule-strong); background: var(--panel); color: var(--ink); border-radius: 5px; padding: .35rem .55rem; font-size: .875rem; }
-.chip { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid var(--rule-strong); border-radius: 999px; padding: .1rem .55rem; font-size: .8rem; background: var(--panel); }
-.badge { display: inline-block; border-radius: 4px; padding: 0 .35rem; font-size: .72rem; line-height: 1.3rem; font-weight: 500; white-space: nowrap; }
-.badge-ok { color: var(--ok); background: var(--ok-bg); }
-.badge-warn { color: var(--warn); background: var(--warn-bg); }
-.badge-off { color: var(--off); background: var(--off-bg); }
-.badge-bad { color: var(--bad); background: var(--bad-bg); }
-.quote { border-left: 3px solid var(--rule-strong); padding-left: .6rem; white-space: pre-wrap; word-break: break-word; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 32px; border-radius: 7px; padding: 0 .75rem; font-weight: 500; font-size: .8125rem; white-space: nowrap; border: 1px solid var(--rule-strong); background: var(--panel); color: var(--ink); box-shadow: var(--shadow); transition: background .12s, border-color .12s; }
+  .btn:hover:not(:disabled) { background: var(--hover); text-decoration: none; }
+  .btn:disabled { opacity: .5; }
+  .btn-primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
+  .btn-primary:hover:not(:disabled) { background: color-mix(in oklab, var(--accent) 88%, var(--ink)); }
+  .btn-ghost { border-color: transparent; background: transparent; box-shadow: none; }
+  .icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border-radius: 7px; color: var(--muted); }
+  .icon-btn:hover { background: var(--hover); color: var(--ink); }
+
+  .input { min-height: 32px; border: 1px solid var(--rule-strong); background: var(--panel); color: var(--ink); border-radius: 7px; padding: .3rem .6rem; font-size: .8125rem; }
+  .input::placeholder { color: var(--muted); opacity: .8; }
+  .input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
+  .chip { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid var(--rule); border-radius: 999px; padding: .15rem .6rem; font-size: .8125rem; background: var(--panel); }
+  button.chip:hover { background: var(--hover); border-color: var(--rule-strong); }
+  .badge { display: inline-flex; align-items: center; gap: .25rem; border-radius: 5px; padding: 0 .4rem; font-size: .75rem; line-height: 1.25rem; font-weight: 500; white-space: nowrap; }
+  .badge-ok { color: var(--ok); background: var(--ok-bg); }
+  .badge-warn { color: var(--warn); background: var(--warn-bg); }
+  .badge-off { color: var(--off); background: var(--off-bg); }
+  .badge-bad { color: var(--bad); background: var(--bad-bg); }
+
+  /* Filter pills: dashed until they hold a value. */
+  .pill { display: inline-flex; align-items: center; gap: .35rem; min-height: 28px; border: 1px dashed var(--rule-strong); border-radius: 999px; padding: 0 .7rem; font-size: .8125rem; font-weight: 500; color: var(--muted); }
+  .pill:hover { background: var(--hover); color: var(--ink); }
+  .pill[data-on="true"] { border-style: solid; color: var(--accent); }
+
+  .tab { padding: .5rem 0; font-weight: 500; font-size: .875rem; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+  .tab:hover { color: var(--ink); text-decoration: none; }
+  .tab[aria-selected="true"] { color: var(--accent); border-color: var(--accent); }
+
+  .table { width: 100%; font-size: .8125rem; border-collapse: collapse; }
+  .table th { text-align: left; font-weight: 500; font-size: .75rem; color: var(--muted); padding: .5rem .75rem; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+  .table td { padding: .6rem .75rem; border-bottom: 1px solid var(--rule); vertical-align: middle; }
+  .table tr > :first-child { padding-left: 0; }
+  .table tr > :last-child { padding-right: 0; }
+  .table tbody tr.link { cursor: pointer; }
+  .table tbody tr.link:hover > td { background: var(--hover); }
+
+  .side-link { display: flex; align-items: center; gap: .6rem; min-height: 32px; padding: 0 .6rem; border-radius: 7px; font-size: .8125rem; font-weight: 500; color: var(--muted); }
+  .side-link:hover { background: color-mix(in oklab, var(--ink) 5%, transparent); color: var(--ink); text-decoration: none; }
+  .side-link[aria-current="page"] { background: color-mix(in oklab, var(--ink) 7%, transparent); color: var(--ink); }
+
+  .quote { border-left: 2px solid var(--rule-strong); padding-left: .7rem; white-space: pre-wrap; word-break: break-word; }
+  .skeleton { border-radius: 6px; background: var(--off-bg); animation: pulse 1.4s ease-in-out infinite; }
+  .live { animation: pulse 1.4s ease-in-out infinite; }
+  .drawer { animation: slide .18s ease-out; }
+  /* A select that reads as text until hovered, and is only as wide as its value. */
+  .select-quiet { field-sizing: content; max-width: 100%; border-radius: 5px; padding: .15rem .25rem; margin-left: -.25rem; font-size: .75rem; background: transparent; color: var(--muted); }
+  .select-quiet:hover { background: var(--hover); color: var(--ink); }
+  .select-quiet option { background: var(--panel); color: var(--ink); }
+  kbd { font: inherit; font-size: .6875rem; color: var(--muted); border: 1px solid var(--rule); border-radius: 4px; padding: 0 .3rem; line-height: 1.1rem; }
+}
 mark { background: var(--warn-bg); color: var(--ink); }
+@keyframes pulse { 50% { opacity: .45; } }
+@keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

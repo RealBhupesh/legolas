@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySessionCookie } from "./auth";
 import { getDb } from "./db";
@@ -33,6 +34,15 @@ export function sameOrigin(req: NextRequest): boolean {
   } catch {
     return false;
   }
+}
+
+/** JSON with an ETag: a client that already holds this exact body gets an empty 304 instead. */
+export function cachedJson(req: NextRequest, data: unknown): NextResponse {
+  const body = JSON.stringify(data);
+  const etag = `W/"${createHash("sha1").update(body).digest("base64url")}"`;
+  const headers = { etag, "cache-control": "private, no-cache", vary: "cookie" };
+  if (req.headers.get("if-none-match") === etag) return new NextResponse(null, { status: 304, headers });
+  return new NextResponse(body, { headers: { ...headers, "content-type": "application/json" } });
 }
 
 export function json(data: unknown, status = 200) {

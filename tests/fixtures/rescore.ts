@@ -17,7 +17,7 @@ export async function rescoreFixture(count: number, merge = false) {
   const db: Db = {
     query: async (sql, params) => {
       queries.total++;
-      if (/^\s*SELECT\b.*\bFROM (pages|facts|financial_facts) WHERE run_id=\$1 AND company_id=\$2\b/.test(sql)) queries.evidence++;
+      if (/^\s*SELECT\b.*\bFROM (pages|facts|financial_facts) WHERE run_id=\$1 AND company_id = ANY\(\$2/s.test(sql)) queries.evidence++;
       return { rows: (await pg.query(sql, params as unknown[])).rows as never[] };
     },
     exec: async (sql) => { await pg.exec(sql); },

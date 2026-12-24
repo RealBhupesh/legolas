@@ -14,7 +14,7 @@ describe("rescore evidence reads", () => {
       expect(view?.companies.map((c) => c.result_group)).toEqual(["needs_checking", ...Array(11).fill("confirmed")]);
       expect(view?.financial).toHaveLength(11);
       expect(view?.financial.every((r) => r.source_type !== "our_calculation")).toBe(true);
-      expect(reads).toBe(36);
+      expect(reads).toBe(3); // pages, facts, financial facts: once for the whole batch
     } finally {
       await f.close();
     }
@@ -37,7 +37,7 @@ describe("rescore evidence reads", () => {
         source_type: "news_report",
         verification_status: "source_states",
       });
-      expect(reads).toBe(12);
+      expect(reads).toBe(6); // the batch, then the merge survivor again
     } finally {
       await f.close();
     }

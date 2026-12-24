@@ -1,6 +1,7 @@
 import { BOUNDS, inputCharBudget, LIGHT_MODEL, MODEL } from "../config";
 import { identityDomain, isNonIdentityUrl, registrableDomain } from "../domains";
 import { normalizeStateCode, statesForRegion, US_STATES } from "../geo";
+import { mapPool } from "../pool";
 import { normalizeForMatch, siteNamesCompany, textNamesCompany } from "../text";
 import type { Criteria } from "../types";
 import { aboutLinks } from "../web/html";
@@ -138,10 +139,9 @@ export async function discover(ctx: CallContext, thesis: string, criteria: Crite
   const modelQueries = [...new Set(q.queries.map((s) => s.trim()).filter(Boolean))].slice(0, BOUNDS.discoverySearches);
   const queries = topUpQueries(modelQueries, criteria, BOUNDS.discoverySearches);
   if (queries.length > modelQueries.length) ctx.log?.(`discover:queries: model wrote ${modelQueries.length}; added ${queries.length - modelQueries.length} built from the criteria`);
-  const searches: CapturedSearch[] = [];
-  for (const query of queries) {
-    searches.push(await tavilySearch(ctx, "discover:search", query, { maxResults: BOUNDS.discoveryResultsPerSearch, country: tavilyCountry(criteria) }));
-  }
+  const searches = await mapPool(queries, queries.length, (query) =>
+    tavilySearch(ctx, "discover:search", query, { maxResults: BOUNDS.discoveryResultsPerSearch, country: tavilyCountry(criteria) }),
+  );
   const results = searches.flatMap((s) => s.results);
   if (results.length === 0) return { candidates: [], searches };
 
@@ -221,6 +221,12 @@ export async function gatherCompany(
     return p;
   };
 
+  // The news search does not depend on the company's own site, so both run at once.
+  const searching = tavilySearch(ctx, "company:search", `"${company.name}" revenue OR EBITDA OR acquired`, {
+    maxResults: BOUNDS.companyResultsPerSearch,
+  });
+  searching.catch(() => {}); // awaited below; this only covers an earlier throw from the site fetch
+
   const ownDomain = identityDomain(company.website_url);
   if (ownDomain) {
     // A website URL with a path is usually a listing on someone else's site; fetch the site's
@@ -252,9 +258,7 @@ export async function gatherCompany(
     await add(company.lead_url);
   }
 
-  const search = await tavilySearch(ctx, "company:search", `"${company.name}" revenue OR EBITDA OR acquired`, {
-    maxResults: BOUNDS.companyResultsPerSearch,
-  });
+  const search = await searching;
   const pick = search.results.find(
     (r) =>
       !SOCIAL_DOMAINS.has(registrableDomain(r.url) ?? "") &&

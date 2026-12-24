@@ -111,6 +111,27 @@ export async function authenticate(db: Db, email: string, password: string): Pro
   const { password_hash: _omit, ...user } = row;
   return user;
 }
+
+const LOGIN_WINDOW_MS = 15 * 60_000;
+const LOGIN_MAX_TRIES = 10;
+const loginTries = new Map<string, { count: number; until: number }>();
+
+/**
+ * Counts a sign-in attempt and says whether it may proceed: 10 per email per 15 minutes. Counted
+ * before the password is checked, so a burst of parallel guesses is held back too. Per web process.
+ */
+export function allowLoginAttempt(email: string, now = Date.now()): boolean {
+  if (loginTries.size > 10_000) for (const [k, t] of loginTries) if (t.until <= now) loginTries.delete(k);
+  const t = loginTries.get(email);
+  if (!t || t.until <= now) loginTries.set(email, { count: 1, until: now + LOGIN_WINDOW_MS });
+  else if (++t.count > LOGIN_MAX_TRIES) return false;
+  return true;
+}
+
+export function clearLoginAttempts(email: string): void {
+  loginTries.delete(email);
+}
+
 let dummy: Promise<string> | null = null;
 function dummyHash(): Promise<string> {
   dummy ??= hashPassword(randomBytes(24).toString("base64"));

@@ -3,7 +3,7 @@ import { LIMITS } from "@/lib/config";
 import { RunInput } from "@/lib/criteria";
 import { getDb } from "@/lib/db";
 import { countRecentRuns, createRun, listRuns, setRunStatus } from "@/lib/db/repo";
-import { json, requireSession, sameOrigin } from "@/lib/http";
+import { cachedJson, json, requireSession, sameOrigin } from "@/lib/http";
 import { enqueue } from "@/lib/jobs/queue";
 import { describeFilters, marketFiltersFromParams } from "@/lib/market/seed";
 import { marketCompanies } from "@/lib/market/view";
@@ -14,7 +14,7 @@ export const runtime = "nodejs";
 export async function GET(req: NextRequest) {
   const s = await requireSession(req);
   if (!("sessionId" in s)) return s;
-  return json({ runs: await listRuns(await getDb()) });
+  return cachedJson(req, { runs: await listRuns(await getDb()) });
 }
 
 /** Create the run and queue its discovery job. The worker does the work in the background. */

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { newId, type Db } from "../db";
+import { insertMany, newId, type Db } from "../db";
 import { normalizeName } from "../text";
 import type { EstimatedSize, MarginBenchmark } from "../types";
 import { distinctiveName, TX_HVAC } from "./import";
@@ -346,19 +346,16 @@ export async function computeSizeEstimates(db: Db, log: (l: string) => void = ()
   }
 
   await db.query(`DELETE FROM size_estimates WHERE company_id IN (SELECT company_id FROM market_members WHERE market=$1)`, [TX_HVAC]);
-  for (let i = 0; i < estimates.length; i += 300) {
-    const chunk = estimates.slice(i, i + 300);
-    const params: unknown[] = [];
-    const values = chunk.map((e, j) => {
-      params.push(e.company_id, e.method, e.confidence, e.revenue_low, e.revenue_high, e.payroll, e.employees, e.basis_year, JSON.stringify(e.detail));
-      const b = j * 9;
-      return `(${Array.from({ length: 9 }, (_, n) => `$${b + n + 1}`).join(",")})`;
-    });
-    await db.query(
-      `INSERT INTO size_estimates (company_id, method, confidence, revenue_low, revenue_high, payroll, employees, basis_year, detail) VALUES ${values.join(",")}`,
-      params,
-    );
-  }
+  await insertMany(
+    db,
+    "size_estimates",
+    {
+      company_id: "text", method: "text", confidence: "text", revenue_low: "float8", revenue_high: "float8",
+      payroll: "float8", employees: "int", basis_year: "int", detail: "jsonb",
+    },
+    estimates.map((e) => ({ ...e })),
+  );
+  await db.exec("ANALYZE size_estimates");
   if (fit) {
     const { coef, ...rest } = fit;
     await db.query(

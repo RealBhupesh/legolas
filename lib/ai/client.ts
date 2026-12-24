@@ -1,7 +1,7 @@
 import Groq from "groq-sdk";
 import type { ChatCompletion as GroqChatCompletion, ChatCompletionCreateParamsNonStreaming } from "groq-sdk/resources/chat/completions";
 import { RUNTIME } from "../config";
-import { actualCost, checkCall, DeadlineError, LimitError, type CallBudget, type SpendSoFar } from "../limits";
+import { actualCost, checkCall, DeadlineError, LimitError, worstCaseCost, type CallBudget, type SpendSoFar } from "../limits";
 
 /** Where usage rows go and where spend-so-far comes from. The DB implements it; scripts can stub it. */
 export interface UsageStore {
@@ -49,12 +49,35 @@ export const zeroUsage = (ctx: CallContext, stage: string, model: string, outcom
   outcome,
 });
 
-/** Refuse before spending if the worst case would cross a run or daily cap. */
-export async function ensureBudget(ctx: CallContext, budget: CallBudget): Promise<void> {
-  const spent = await ctx.usage.spent(ctx.runId);
-  const check = checkCall(spent, budget, ctx.runId !== null);
-  if (!check.ok) throw new LimitError(check.reason!, check.scope!);
-  if (ctx.deadline - Date.now() <= 1_000) throw new DeadlineError();
+/** Calls allowed but not yet recorded, at their worst case. */
+const inFlight = new Set<{ runId: string | null; usd: number; searches: number }>();
+
+/**
+ * Refuse before spending if the worst case would cross a run or daily cap. Calls run side by
+ * side, so each one also counts the calls allowed before it that have not been recorded yet;
+ * otherwise several could pass the same check. `fn` must record its usage before it returns.
+ */
+export async function withBudget<T>(ctx: CallContext, budget: CallBudget, fn: () => Promise<T>): Promise<T> {
+  const earlier = [...inFlight];
+  const mine = { runId: ctx.runId, usd: worstCaseCost(budget), searches: budget.searchMaxUses };
+  inFlight.add(mine);
+  try {
+    const spent = { ...(await ctx.usage.spent(ctx.runId)) };
+    for (const c of earlier) {
+      spent.daySpendUsd += c.usd;
+      spent.daySearches += c.searches;
+      if (ctx.runId && c.runId === ctx.runId) {
+        spent.runSpendUsd += c.usd;
+        spent.runSearches += c.searches;
+      }
+    }
+    const check = checkCall(spent, budget, ctx.runId !== null);
+    if (!check.ok) throw new LimitError(check.reason!, check.scope!);
+    if (ctx.deadline - Date.now() <= 1_000) throw new DeadlineError();
+    return await fn();
+  } finally {
+    inFlight.delete(mine);
+  }
 }
 
 let client: Groq | null = null;
@@ -84,16 +107,19 @@ export type ChatCompletion = GroqChatCompletion;
  *  3. retry 429 / 5xx at most twice (2 s, then 6 s) if the deadline allows;
  *  4. write an api_usage row for every attempt.
  */
-export async function callModel(
+export function callModel(
   ctx: CallContext,
   stage: string,
   params: ChatParams,
   opts: { timeoutMs: number; budget: CallBudget },
 ): Promise<ChatCompletion> {
+  return withBudget(ctx, opts.budget, () => attemptModel(ctx, stage, params, opts.timeoutMs));
+}
+
+async function attemptModel(ctx: CallContext, stage: string, params: ChatParams, timeoutMs: number): Promise<ChatCompletion> {
   for (let attempt = 0; ; attempt++) {
-    await ensureBudget(ctx, opts.budget);
     const remaining = ctx.deadline - Date.now();
-    const timeout = Math.min(opts.timeoutMs, remaining - 500);
+    const timeout = Math.min(timeoutMs, remaining - 500);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
