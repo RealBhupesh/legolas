@@ -81,7 +81,20 @@ export function textNamesCompany(normalizedText: string, names: string[]): boole
   for (const n of names) {
     const core = normalizeName(n);
     if (core.length < 3) continue;
-    if (hay.includes(` ${core} `)) return true;
+    if (hay.includes(` ${core} `) || spelledOut(hay, core)) return true;
+  }
+  return false;
+}
+
+/** The same letters split differently: "E.S.H. Electric" for "ESH Electric", "Gold Sun" for "Goldsun". */
+function spelledOut(hay: string, core: string): boolean {
+  const target = core.replace(/ /g, "");
+  if (target.length < 6) return false;
+  const words = hay.trim().split(" ");
+  for (let i = 0; i < words.length; i++) {
+    let joined = "";
+    for (let j = i; j < words.length && joined.length < target.length && target.startsWith(joined); j++) joined += words[j];
+    if (joined === target) return true;
   }
   return false;
 }

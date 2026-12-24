@@ -17,6 +17,7 @@
     "worker": "tsx --env-file-if-exists=.env.local scripts/worker.ts",
     "user:add": "tsx --env-file-if-exists=.env.local scripts/add-user.ts",
     "market": "tsx --env-file-if-exists=.env.local scripts/market.ts",
+    "bench:accuracy": "tsx scripts/bench-accuracy.ts",
     "bench:market": "tsx scripts/bench-market.ts",
     "bench:rescore": "tsx scripts/bench-rescore.ts"
   },

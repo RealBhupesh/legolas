@@ -4,7 +4,20 @@ Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". Th
 
 ![A finished run: companies grouped by how well their evidence fits, each with its figure, score and next step](docs/run.png)
 
-*Screenshots use the labeled demo data from `npm run seed-demo` and made-up license records.*
+*Screenshots use made-up companies.*
+
+## Try it
+
+```bash
+npm install
+npm run demo      # http://localhost:3000, then "Open the demo"
+```
+
+No keys, no setup: sample companies, a finished run, a pipeline and a weekly update, all made up. It keeps its own database in `.data/demo`. New searches need the keys below.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/RealBhupesh/legolas)
+
+The button makes a web server and a Postgres database from `render.yaml`, on free plans meant for a trial: the app sleeps when nobody uses it, so the Monday refresh won't run, and Render deletes free databases after 30 days. This setup hasn't been run on Render yet.
 
 ## What's in the app
 
@@ -12,8 +25,9 @@ Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". Th
 - **Run** (`/runs/<id>`): results fill in as each company is checked, beside a live activity log and the cost so far. Click a company for its evidence; `j` and `k` move to the next and previous one, `Esc` closes.
 - **Market** (`/market`): every licensed HVAC or electrical contractor in Texas and Washington, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
 - **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
-- **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner.
-- **Updates** (`/updates`): every Monday, what changed for your pipeline and which companies newly show strong sale signals. Can also go to Slack and email.
+- **Lists** (`/lists`): bring in companies you already have, from a CSV file or pasted rows. Each is matched to the public record where the match is certain, and a run can check the whole list.
+- **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner and a next step with its due date. Company pages keep contacts. The pipeline can be exported or [sent to HubSpot](#hubspot).
+- **Updates** (`/updates`): every Monday, what changed for your pipeline and which next steps are due and which companies newly show strong sale signals. Can also go to Slack and email.
 - **⌘K / Ctrl+K**: jump to any company, run or page, or start a search from what you typed.
 
 Light and dark themes follow the system unless you pick one at the bottom of the sidebar. The product name is one constant in `lib/brand.ts`.
@@ -38,6 +52,8 @@ cp .env.example .env.local   # then fill in the values
 | `DATABASE_URL` | Optional. If empty, an embedded Postgres (PGlite) is stored in `./.data/pglite`. Only one process can open PGlite at a time, so stop the server before running the CLI scripts. |
 | `WORKER_MODE` | Optional. `inline` runs the background worker inside the web server; `external` expects `npm run worker` as its own process. Default: `inline` with PGlite, `external` with `DATABASE_URL`. |
 | `APP_URL`, `SLACK_WEBHOOK_URL`, `SMTP_URL`, `EMAIL_FROM` | Optional. Where the weekly update is sent, and the address its links use. See [Weekly updates](#weekly-updates). |
+| `HUBSPOT_ACCESS_TOKEN` | Optional. Shows **Send to HubSpot** in the pipeline. See [HubSpot](#hubspot). |
+| `DEMO_MODE` | Optional. `readonly` fills an empty database with made-up data and refuses every change, for a public demo. `open` allows changes (`npm run demo` uses it). Leave empty for real work. |
 | `BROWSER_PATH` | Optional. A Chrome or Chromium program, used to open pages that send nothing without JavaScript. It reaches the web only through a proxy that refuses private addresses. Chrome's own sandbox stays on unless `BROWSER_NO_SANDBOX=1`, which some containers need. |
 | `DATABASE_POOL_SIZE` | Optional. Postgres connections per process (default 5). |
 | `*_LIMIT*` | Spend and search caps (defaults: $3 and 25 searches per run, $10 and 100 searches per day, 12 companies per run). A full 12-company run is roughly 16 searches (about $0.13 at pay-as-you-go) plus well under $0.10 of Groq tokens. |
@@ -45,7 +61,7 @@ cp .env.example .env.local   # then fill in the values
 ```bash
 npm run dev            # http://localhost:3000
 npm test               # offline unit tests, no network
-npm run seed-demo      # a clearly labeled DEMO run from fixture pages, no API calls
+npm run demo           # the app with made-up data, no keys needed
 npm run spike -- https://www.some-company.com "Some Company"   # compatibility spike, a few cents
 npm run try-run -- "US HVAC businesses, \$2M to \$10M EBITDA"  # one real batch from the CLI
 npm run full-run -- "Texas commercial landscaping, \$5M-20M revenue"  # every batch until done or a limit stops it
@@ -54,6 +70,8 @@ NEW_USER_PASSWORD='…' npm run user:add -- --email you@firm.com --role admin   
 ```
 
 Two offline benchmarks, with made-up data and no network: `npm run bench:market` (import and list 20,500 licenses) and `npm run bench:rescore` (re-verify and re-score a batch).
+
+`npm run bench:accuracy` scores website matching on 227 real cases. On names and places alone, 88% of the sites it accepts are right and it finds 81% of the companies' own sites; license and phone numbers settle most of the rest. The test suite fails if a change makes either worse. [benchmark/README.md](benchmark/README.md) says where the answers come from and what this doesn't measure.
 
 ### Choosing a model
 
@@ -98,7 +116,7 @@ The fetcher only opens public http(s) addresses. It rejects private, loopback an
 A fact passes only if the stored page text supports it. Checks run in order and stop at the first failure:
 
 1. The cited page was fetched in this run (`no_page`).
-2. The page is HTML or text. PDFs are `unsupported_format`.
+2. The page's text could be read. A scanned PDF or another file type is `unsupported_format`.
 3. The quote appears in the page text after normalizing case, whitespace, quotes and dashes (`quote_not_found`).
 4. A complete money figure in the quote equals the claimed value within 1% (`value_mismatch`). A matching substring that cuts off digits, a scale, a currency/sign or a range endpoint is not evidence (`partial_money_quote`).
 5. The quote or its sentence names the claimed metric (`metric_mismatch` otherwise). Mixed-metric evidence is left unverified (`ambiguous_metric`) unless the quote isolates one metric and directly ties it to the figure, e.g. "EBITDA of $4M". "Cash flow" counts as SDE only on broker listings.
@@ -154,7 +172,7 @@ How a market is built:
 1. **Licenses**: every current license is fetched from the state's portal.
 2. **Companies**: licenses are grouped by normalized business name plus county (city in Washington). A firm licensed in both trades is one company in two markets, with one page, pipeline card and history. Licenses filed under a person's own name are marked as sole proprietors.
 3. **State registry**, Texas only (Comptroller franchise taxpayers, dataset `9cir-efmm`): adds address, city, zip, Secretary of State charter date, entity type and sometimes a NAICS code. A registry record is linked only on an exact normalized name (legal suffixes ignored), in the same county. A different county is accepted only for a distinctive name that no other licensed business shares and only one taxpayer has. One registry record links to one company at most. Anything else stays unlinked. Many small shops are assumed names or sole proprietors that never file franchise tax, so most companies have no registry record.
-4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one only if it names the company, is about the market's trade and points to its state. Each check's reason is stored and shown. Admins run it in batches from the Market page.
+4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one if it prints the company's own license or phone number, or if it names the company, is about the market's trade and points to its state. It rejects a page that prints another contractor's license (Texas) or another listed company's phone number. Each check's reason is stored and shown. Admins run it in batches from the Market page.
 
 Raw records go into `source_records`, append-only: a new row only when a record's content changes. Each re-import is also compared with the one before, and what changed is written to `company_events`: `market.joined`, `market.left`, `license.transferred`, `license.count_changed` and `license.holders_changed`. The first import reports nothing, because there is nothing to compare it with. `company_sources` records which outside record belongs to which company and why.
 
@@ -191,6 +209,10 @@ A signal doesn't mean a company is for sale. The weights are our judgment and ha
 Every Monday at 13:00 UTC a worker refreshes the license records of every market you have loaded and stores one update for the team on `/updates`. If the server was off on Monday, it catches up when it starts. If the state's portal is down, the update still goes out and says its records are older. An admin can switch the schedule off on that page.
 
 To send updates out, set `SLACK_WEBHOOK_URL` (one channel for the team) or `SMTP_URL` and `EMAIL_FROM` (people tick "Email me each week" themselves), plus `APP_URL` for links, on both the web server and the worker. **Send a test** checks the setup. Nothing is sent in a week without pipeline changes or new strong signals. Each person gets one copy: a failed delivery is retried for about an hour, only for those it didn't reach.
+
+### HubSpot
+
+Create a private app in HubSpot that can read and write companies and contacts, and set its token as `HUBSPOT_ACCESS_TOKEN` on the web server and the worker. **Send to HubSpot** in the pipeline then adds each company with its contacts and a note holding the figures and their sources. It goes one way and only adds: a company or contact already in HubSpot is linked, never changed, and pressing the button again sends only what's new. It has been tested against a stand-in for HubSpot's API, not a live account.
 
 ### Size estimates
 
@@ -246,11 +268,15 @@ Companies are permanent records shared by every run, matched on their own websit
 - Currency is USD only when the quote shows "$" on a US page. Other currencies are kept as written and never converted.
 - Entity matching is a heuristic. On the company's own domain it accepts quotes that don't name another business.
 - Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
-- Size estimates cover only firms with a linked PPP loan (9% of Texas HVAC firms; not yet measured for the other markets), and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
+- Size estimates cover only firms with a linked PPP loan (4,371 companies across the four markets, 9% of Texas HVAC firms), and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
 - Size estimates reach a run only when the run's company is a license holder in a loaded market (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
 - License changes are only as good as the grouping: a business that renames itself or changes county shows up as one company lapsing and another taking over its license.
 - Notes, stages, owners and saved views are shared by everyone who can sign in. People can delete only their own notes and views; admins can delete any.
 - The sign-in limit is per email, so someone who knows an email can lock it out for 15 minutes at a time.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). New states and trades are the most useful thing to add.
 
 ## License
 
