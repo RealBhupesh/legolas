@@ -230,7 +230,7 @@ export function Popover({ trigger, className = "btn", on, align = "left", childr
 export async function toggleSaved(companyId: string, saved: boolean) {
   if (saved) await send("DELETE", `/api/shortlist?company_id=${encodeURIComponent(companyId)}`);
   else await send("POST", "/api/shortlist", { company_id: companyId });
-  invalidate("/api/shortlist", "/api/companies/", "/api/runs/", "/api/market");
+  invalidate("/api/shortlist", "/api/companies/", "/api/runs/", "/api/market", "/api/lists/");
 }
 
 export function SaveButton({ companyId, name, saved: actual, onError }: { companyId: string; name: string; saved: boolean; onError?: (m: string) => void }) {
@@ -269,6 +269,9 @@ export interface PipelineItem {
   added_at: string;
   stage: Stage;
   stage_at: string;
+  /** What to do next, and the day it is due (YYYY-MM-DD). */
+  next_step: string | null;
+  due_on: string | null;
   owner_id: string | null;
   owner_name: string | null;
   owner_email: string | null;
@@ -289,8 +292,17 @@ export interface PipelineItem {
   thesis_text: string | null;
 }
 
-/** Move a company to another stage or owner, showing the change at once. */
-export async function updatePipeline(companyId: string, change: { stage?: Stage; owner_id?: string | null }) {
+export type PipelineChange = Partial<Pick<PipelineItem, "stage" | "owner_id" | "next_step" | "due_on">>;
+
+/** "Overdue", "Due today" or "Due 4 Jan", for a day written YYYY-MM-DD, by the reader's own calendar. */
+export function dueLabel(day: string): { text: string; late: boolean } {
+  const today = new Date().toLocaleDateString("en-CA");
+  const text = new Date(`${day}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) });
+  return day < today ? { text: `Overdue since ${text}`, late: true } : { text: day === today ? "Due today" : `Due ${text}`, late: day === today };
+}
+
+/** Change a company's place in the pipeline, showing the change at once. */
+export async function updatePipeline(companyId: string, change: PipelineChange) {
   patchCache<{ items: PipelineItem[]; team: TeamMember[] }>("/api/shortlist", (d) => {
     const owner = d.team.find((t) => t.id === change.owner_id);
     const names = change.owner_id === undefined ? {} : { owner_name: owner?.name ?? null, owner_email: owner?.email ?? null };

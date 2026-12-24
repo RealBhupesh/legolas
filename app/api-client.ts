@@ -122,7 +122,7 @@ export function useApi<T>(url: string | null, opts: { pollMs?: number | null; ke
 }
 
 /** Send a change. Resolves to the response body, or throws an Error with a readable message. */
-export async function send<T = Record<string, unknown>>(method: "POST" | "PATCH" | "DELETE", url: string, body?: unknown): Promise<T> {
+export async function send<T = Record<string, unknown>>(method: "GET" | "POST" | "PATCH" | "DELETE", url: string, body?: unknown): Promise<T> {
   let r: Response;
   try {
     r = await fetch(url, { method, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) });

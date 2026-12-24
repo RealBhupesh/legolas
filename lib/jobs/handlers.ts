@@ -1,5 +1,6 @@
 import type { Db } from "../db";
 import * as repo from "../db/repo";
+import { pushPipeline } from "../crm/hubspot";
 import { importMarket } from "../market/import";
 import { DEFAULT_MARKET, isMarket, MARKETS, type MarketId } from "../market/markets";
 import { importPpp, relinkPpp } from "../market/ppp";
@@ -34,7 +35,8 @@ export type JobKind =
   | "market.estimate_sizes"
   | "market.signals"
   | "market.weekly_refresh"
-  | "weekly.send";
+  | "weekly.send"
+  | "crm.push";
 
 export class RetryableJobError extends Error {}
 
@@ -71,6 +73,13 @@ const marketOf = (payload: Record<string, unknown>): MarketId => (isMarket(paylo
 const log = (line: string) => console.log(JSON.stringify({ at: new Date().toISOString(), src: "market", line }));
 
 export const HANDLERS: Record<JobKind, (db: Db, payload: Record<string, unknown>) => Promise<FollowUp[]>> = {
+  /** Send the active pipeline to HubSpot: companies, contacts and one summary note each. */
+  async "crm.push"(db) {
+    const result = await pushPipeline(db);
+    await audit(db, null, "crm.push", { type: "crm", id: "hubspot" }, { ...result });
+    return [];
+  },
+
   /** Load every current license of one market, and join the state's business registry where there is one. */
   async "market.import"(db, payload) {
     const market = marketOf(payload);

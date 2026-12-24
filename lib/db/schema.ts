@@ -358,6 +358,43 @@ UPDATE market_members m SET licenses = COALESCE(k.v->'tx_ac_licenses', '[]'::jso
        expires_on = (k.v->>'tx_ac_expires')::date
 FROM moved JOIN LATERAL (SELECT c.identity_keys AS v FROM companies c WHERE c.id = moved.id) k ON true
 WHERE m.company_id = moved.id AND m.market = 'tx-hvac';
+-- Lists people bring in, contacts and next steps, and what has been sent to a CRM.
+CREATE TABLE IF NOT EXISTS lists (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id),
+  name text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS list_members (
+  list_id text NOT NULL REFERENCES lists(id),
+  company_id text NOT NULL REFERENCES companies(id),
+  position int NOT NULL,
+  website text,
+  basis text,
+  PRIMARY KEY (list_id, company_id)
+);
+CREATE INDEX IF NOT EXISTS companies_name ON companies (name_norm);
+CREATE TABLE IF NOT EXISTS contacts (
+  id text PRIMARY KEY,
+  company_id text NOT NULL REFERENCES companies(id),
+  name text NOT NULL,
+  title text,
+  email text,
+  phone text,
+  created_by text REFERENCES users(id),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS contacts_company ON contacts (company_id, created_at);
+ALTER TABLE shortlist ADD COLUMN IF NOT EXISTS next_step text;
+ALTER TABLE shortlist ADD COLUMN IF NOT EXISTS due_on date;
+CREATE TABLE IF NOT EXISTS crm_links (
+  provider text NOT NULL,
+  kind text NOT NULL,
+  local_id text NOT NULL,
+  external_id text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (provider, kind, local_id)
+);
 DROP INDEX IF EXISTS companies_market_order;
 ALTER TABLE companies DROP COLUMN IF EXISTS license_count;
 -- Copies of company details, so one index holds the Market's default order. Refreshed by each import.

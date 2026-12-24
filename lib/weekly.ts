@@ -17,6 +17,8 @@ const WEEK_MS = 7 * 86_400_000;
 
 export interface WeeklyContent {
   pipeline: Array<{ id: string; name: string; stage: Stage; changes: string[] }>;
+  /** Next steps due by the end of the week the update opens, overdue ones first. */
+  due?: Array<{ id: string; name: string; step: string; due_on: string; owner: string | null }>;
   leads: Array<{ id: string; name: string; county: string | null; city?: string | null; state?: string | null; score: number; reasons: string[] }>;
   /** The market most of the leads are in, for the link to the full list. */
   leads_market?: string;
@@ -75,7 +77,7 @@ export async function scheduleWeekly(db: Db, now = new Date()): Promise<void> {
 
 export async function buildContent(db: Db, from: Date, to: Date, refreshError: string | null = null): Promise<WeeklyContent> {
   const range = [from.toISOString(), to.toISOString()];
-  const [events, tiers, leads, market, records] = await Promise.all([
+  const [events, tiers, leads, market, records, due] = await Promise.all([
     db.query<{ id: string; name: string; stage: Stage; kind: string; data: Record<string, unknown> }>(
       `SELECT c.id, c.display_name AS name, s.stage, e.kind, e.data
        FROM company_events e JOIN shortlist s ON s.company_id = e.company_id AND s.stage <> 'passed' JOIN companies c ON c.id = e.company_id
@@ -103,6 +105,12 @@ export async function buildContent(db: Db, from: Date, to: Date, refreshError: s
       range,
     ),
     db.query<{ at: string | Date | null }>(`SELECT MAX(last_seen_at) AS at FROM market_members`),
+    db.query<{ id: string; name: string; step: string; due_on: string; owner: string | null }>(
+      `SELECT c.id, c.display_name AS name, COALESCE(s.next_step, 'Follow up') AS step, s.due_on::text AS due_on, COALESCE(NULLIF(u.name, ''), u.email) AS owner
+       FROM shortlist s JOIN companies c ON c.id = s.company_id LEFT JOIN users u ON u.id = s.owner_id
+       WHERE s.stage <> 'passed' AND s.due_on < ($1::timestamptz + interval '7 days')::date ORDER BY s.due_on, c.display_name, c.id`,
+      [to.toISOString()],
+    ),
   ]);
   const pipeline = new Map<string, WeeklyContent["pipeline"][number]>();
   const note = (r: { id: string; name: string; stage: Stage }, text: string) => {
@@ -115,6 +123,7 @@ export async function buildContent(db: Db, from: Date, to: Date, refreshError: s
   const at = records.rows[0]?.at;
   return {
     pipeline: [...pipeline.values()],
+    due: due.rows,
     leads: leads.rows.map((l) => ({ id: l.id, name: l.name, county: l.county, city: l.city, state: l.state, score: l.score, reasons: l.signals.slice(0, 2).map((s) => s.text) })),
     leads_market: leads.rows[0]?.market ?? undefined,
     leads_total: leads.rows[0]?.total ?? 0,
@@ -124,7 +133,7 @@ export async function buildContent(db: Db, from: Date, to: Date, refreshError: s
   };
 }
 
-export const hasNews = (c: WeeklyContent) => c.pipeline.length > 0 || c.leads.length > 0;
+export const hasNews = (c: WeeklyContent) => c.pipeline.length > 0 || c.leads.length > 0 || !!c.due?.length;
 
 /** Store this week's update, or return the one already stored, so a retried job sends the same text. */
 export async function storeDigest(db: Db, slot: string, refreshError: string | null, now = new Date()): Promise<Digest> {
@@ -224,6 +233,7 @@ export async function sendEmail(c: { url: string; from: string }, to: string, m:
 
 export function headline(c: WeeklyContent): string {
   const parts = [
+    c.due?.length && `${plural(c.due.length, "next step", "next steps")} due`,
     c.pipeline.length && `${plural(c.pipeline.length, "pipeline company", "pipeline companies")} changed`,
     c.leads_total && `${plural(c.leads_total, "company", "companies")} newly with strong sale signals`,
   ].filter(Boolean);
@@ -234,6 +244,7 @@ const SIGNAL_NOTE = "Signals are signs in public records that an owner may be op
 const staleNote = (c: WeeklyContent) =>
   c.refresh_error ? `This week's license refresh failed, so this uses records from ${c.records_from ? new Date(c.records_from).toDateString() : "an earlier import"}.` : null;
 const place = (l: WeeklyContent["leads"][number]) => (l.county ? ` (${titleCase(l.county)} County)` : l.city ? ` (${l.city}, ${l.state})` : "");
+const dueTail = (d: NonNullable<WeeklyContent["due"]>[number]) => `: ${d.step}, due ${new Date(`${d.due_on}T00:00:00Z`).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}${d.owner ? ` (${d.owner})` : ""}`;
 const more = (n: number) => (n > LIST ? `and ${n - LIST} more` : null);
 
 export function slackText(c: WeeklyContent, appUrl: string | null): string {
@@ -241,6 +252,11 @@ export function slackText(c: WeeklyContent, appUrl: string | null): string {
   const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const link = (path: string, label: string) => (appUrl ? `<${appUrl}${path}|${esc(label).replace(/\|/g, "/")}>` : esc(label));
   const lines = [`*${APP_NAME} weekly update:* ${esc(headline(c))}`];
+  if (c.due?.length) {
+    lines.push("", "*Next steps due*");
+    for (const d of c.due.slice(0, LIST)) lines.push(`• ${link(`/companies/${d.id}`, d.name)}${esc(dueTail(d))}`);
+    if (more(c.due.length)) lines.push(more(c.due.length)!);
+  }
   if (c.pipeline.length) {
     lines.push("", "*Your pipeline*");
     for (const p of c.pipeline.slice(0, LIST)) lines.push(`• ${link(`/companies/${p.id}`, p.name)}: ${esc(p.changes.join("; "))}`);
@@ -272,6 +288,7 @@ export function emailMessage(c: WeeklyContent, appUrl: string | null): { subject
     html.push("</ul>");
     for (const extra of [rest, note]) if (extra) (text.push(extra), html.push(`<p style="color:#5c6965;font-size:13px">${esc(extra)}</p>`));
   };
+  section("Next steps due", (c.due ?? []).slice(0, LIST).map((d) => ({ ...d, tail: dueTail(d) })), more(c.due?.length ?? 0));
   section("Your pipeline", c.pipeline.slice(0, LIST).map((p) => ({ ...p, tail: ` (${STAGE_LABEL[p.stage]}): ${p.changes.join("; ")}` })), more(c.pipeline.length));
   section("Newly strong sale signals", c.leads.map((l) => ({ ...l, tail: `${place(l)}: ${l.reasons.join("; ")}` })), more(c.leads_total), SIGNAL_NOTE);
   const foot = [staleNote(c), appUrl ? `See the full update or stop these emails: ${appUrl}/updates` : "Stop these emails from the Updates page."].filter((x) => x !== null);

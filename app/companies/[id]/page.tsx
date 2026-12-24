@@ -5,13 +5,13 @@ import type { Stage } from "@/lib/pipeline-stages";
 import type { CompanyFact, FinancialFact, MissingItem, ResultGroup, ScorePart } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "../../api-client";
 import { describeEvent, holderName } from "@/lib/events";
-import { DEFAULT_MARKET, isMarket, marketDef } from "@/lib/market/markets";
+import { isMarket, marketDef } from "@/lib/market/markets";
 import { FactList, FinancialList, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
 import type { Me } from "../../shell";
 import {
-  ago, Empty, ErrorNote, fmtDate, fmtPhone, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
-  type PipelineItem, type SaleSignals, type TeamMember,
+  ago, dueLabel, Empty, ErrorNote, fmtDate, fmtPhone, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
+  type PipelineChange, type PipelineItem, type SaleSignals, type TeamMember,
 } from "../../ui";
 
 interface CompanyData {
@@ -36,7 +36,9 @@ interface CompanyData {
   };
   size: { method: "ppp" | "model"; confidence: string; revenue_low: number; revenue_high: number; employees: number | null; basis_year: number | null; detail: SizeDetail } | null;
   signals: SaleSignals | null;
-  shortlist: { stage: Stage; owner_id: string | null; added_at: string } | null;
+  shortlist: { stage: Stage; owner_id: string | null; added_at: string; next_step: string | null; due_on: string | null } | null;
+  contacts: Contact[];
+  lists: Array<{ id: string; name: string; website: string | null }>;
   runs: Array<{ run_id: string; thesis_text: string; created_at: string; status: string; result_group: ResultGroup | null; score: number | null; score_parts: ScorePart[] | null; missing: MissingItem[] | null; group_reason: string | null }>;
   snapshots: Array<PageRef & { run_id: string | null }>;
   events: Array<{ id: string; kind: string; detected_at: string; data: Record<string, unknown> }>;
@@ -44,6 +46,7 @@ interface CompanyData {
   facts: CompanyFact[];
   financial: FinancialFact[];
 }
+type Contact = { id: string; name: string; title: string | null; email: string | null; phone: string | null };
 type SizeDetail = {
   formula: string;
   loan?: { number: string; approved: string; draw: string; borrower: string; address: string; naics: string };
@@ -78,6 +81,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
 
   const { company: c, size, shortlist: saved, runs } = data;
   const latest = runs.find((r) => r.status === "done");
+  const listed = data.lists.find((l) => l.website)?.website;
   const place = [c.hq_city, c.county ? `${titleCase(c.county)} County` : null, c.hq_state].filter(Boolean).join(", ");
   const attempt = (p: Promise<unknown>) => (setError(null), p.catch((e: Error) => setError(e.message)));
 
@@ -153,6 +157,19 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
               ))}
               <Detail label="License holders" value={[...new Set(c.markets.flatMap((m) => m.holders))].map(holderName).join(", ")} />
               <Detail label="Website check" value={c.website_basis ?? (c.website_checked_at ? "No matching website found" : null)} />
+              {!c.primary_domain && <Detail label="Listed website" value={listed && <span title="From your list. A run checks that it belongs to this company.">{listed.replace(/^https?:\/\//, "")}, not checked yet</span>} />}
+              <Detail
+                label="Lists"
+                value={
+                  data.lists.length > 0 &&
+                  data.lists.map((l, n) => (
+                    <span key={l.id}>
+                      {n > 0 && ", "}
+                      <Link href={`/lists/${l.id}`}>{l.name}</Link>
+                    </span>
+                  ))
+                }
+              />
               <Detail label="First seen" value={fmtDate(c.first_seen_at)} />
             </dl>
           </Section>
@@ -183,13 +200,24 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           ) : (
             <Section title="Evidence">
               <p className="muted text-[13px]">
-                No run has checked this company yet. <Link href={`/?market=${encodeURIComponent(new URLSearchParams({ q: c.display_name, market: c.markets[0]?.market ?? DEFAULT_MARKET }).toString())}`}>Start a run for it</Link> to read its website and look for figures.
+                No run has checked this company yet.{" "}
+                {c.markets.length > 0 ? (
+                  <>
+                    <Link href={`/?market=${encodeURIComponent(new URLSearchParams({ q: c.display_name, market: c.markets[0].market }).toString())}`}>Start a run for it</Link> to read its website and look for figures.
+                  </>
+                ) : data.lists[0] ? (
+                  <>
+                    <Link href={`/?list=${encodeURIComponent(data.lists[0].id)}`}>Check its list</Link> to read the companies&apos; websites and look for figures.
+                  </>
+                ) : null}
               </p>
             </Section>
           )}
         </div>
 
         <aside className="lg:sticky lg:top-8">
+          {saved && <NextStepForm key={`${saved.next_step}|${saved.due_on}`} step={saved.next_step} due={saved.due_on} save={(p) => attempt(updatePipeline(id, p))} />}
+          <Contacts companyId={id} contacts={data.contacts} onError={setError} />
           <h2 className="mb-3">Notes and history</h2>
           <NoteForm companyId={id} onError={setError} />
           <Timeline data={data} me={me?.user} onDelete={(noteId) => attempt(send("DELETE", `/api/notes/${noteId}`).then(() => invalidate(url, "/api/shortlist")))} />
@@ -272,6 +300,120 @@ function SizeSection({ size }: { size: NonNullable<CompanyData["size"]> }) {
         </div>
       </details>
     </Section>
+  );
+}
+
+function NextStepForm({ step, due, save }: { step: string | null; due: string | null; save: (p: PipelineChange) => void }) {
+  const [text, setText] = useState(step ?? "");
+  const [day, setDay] = useState(due ?? "");
+  const changed = text.trim() !== (step ?? "") || day !== (due ?? "");
+  const when = due ? dueLabel(due) : null;
+  return (
+    <form
+      className="mb-8"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed) save({ next_step: text.trim() || null, due_on: day || null });
+      }}
+    >
+      <h2 className="mb-3 flex items-baseline justify-between gap-3">
+        Next step
+        {when && (
+          <span className="text-xs font-normal" style={{ color: when.late ? "var(--warn)" : "var(--muted)" }}>
+            {when.text}
+          </span>
+        )}
+      </h2>
+      <div className="flex gap-2">
+        <input className="input min-w-0 flex-1" aria-label="Next step" placeholder="Call the owner" maxLength={200} value={text} onChange={(e) => setText(e.target.value)} />
+        <input className="input w-36" type="date" aria-label="Due on" value={day} onChange={(e) => setDay(e.target.value)} />
+      </div>
+      <div className="mt-2 flex gap-2">
+        {changed && <button className="btn btn-primary">Save</button>}
+        {!changed && (step || due) && (
+          <button type="button" className="btn" onClick={() => save({ next_step: null, due_on: null })}>
+            Done
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/** People the team has found to talk to. Legolas never guesses these. */
+function Contacts({ companyId, contacts, onError }: { companyId: string; contacts: Contact[]; onError: (m: string | null) => void }) {
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const url = `/api/companies/${encodeURIComponent(companyId)}`;
+  async function change(p: Promise<unknown>) {
+    onError(null);
+    setBusy(true);
+    try {
+      await p;
+      setAdding(false);
+      invalidate(url);
+    } catch (e) {
+      onError((e as Error).message);
+    }
+    setBusy(false);
+  }
+  return (
+    <section className="mb-8 text-[13px]">
+      <h2 className="mb-3 flex items-baseline justify-between gap-3">
+        Contacts
+        {!adding && (
+          <button className="text-[13px] font-normal hover:underline" style={{ color: "var(--accent)" }} onClick={() => setAdding(true)}>
+            Add
+          </button>
+        )}
+      </h2>
+      <ul className="space-y-3">
+        {contacts.map((c) => (
+          <li key={c.id} className="flex items-start gap-2">
+            <div className="min-w-0 flex-1 break-words">
+              <span className="font-medium">{c.name}</span>
+              {c.title && <span className="muted"> {c.title}</span>}
+              {c.email && (
+                <div>
+                  <a href={`mailto:${encodeURIComponent(c.email).replace("%40", "@")}`}>{c.email}</a>
+                </div>
+              )}
+              {c.phone && (
+                <div>
+                  <a href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}>{fmtPhone(c.phone)}</a>
+                </div>
+              )}
+            </div>
+            <button className="icon-btn" aria-label={`Delete ${c.name}`} disabled={busy} onClick={() => change(send("DELETE", `/api/contacts/${c.id}`))}>
+              <Icon name="x" size={13} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {!contacts.length && !adding && <p className="muted">Nobody yet.</p>}
+      {adding && (
+        <form
+          className="mt-3 space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void change(send("POST", `${url}/contacts`, Object.fromEntries(new FormData(e.currentTarget))));
+          }}
+        >
+          <input className="input w-full" name="name" aria-label="Name" placeholder="Name" required maxLength={200} autoFocus />
+          <input className="input w-full" name="title" aria-label="Role" placeholder="Role, such as owner" maxLength={200} />
+          <input className="input w-full" name="email" type="email" aria-label="Email" placeholder="Email" maxLength={200} />
+          <input className="input w-full" name="phone" type="tel" aria-label="Phone" placeholder="Phone" maxLength={200} />
+          <div className="flex gap-2">
+            <button className="btn btn-primary" disabled={busy}>
+              Save contact
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
   );
 }
 

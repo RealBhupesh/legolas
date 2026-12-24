@@ -125,7 +125,7 @@ export default function AdminPage() {
         (!users ? (
           <Skeleton />
         ) : (
-          <div className="overflow-x-auto">
+          <>
             {settingUser && (
               <SetPassword
                 key={settingUser.id}
@@ -137,55 +137,57 @@ export default function AdminPage() {
                 }}
               />
             )}
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>User</th>
-                  <th>Role</th>
-                  <th>Last sign-in</th>
-                  <th>
-                    <span className="sr-only">Access</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td>
-                      <span className="font-medium">{u.name || u.email}</span> {u.disabled && <span className="badge badge-off ml-1">Access off</span>}
-                      {u.name && <div className="muted text-xs">{u.email}</div>}
-                    </td>
-                    <td>
-                      <select className="input" value={u.role} onChange={(e) => patch(u, { role: e.target.value as User["role"] })} aria-label={`Role for ${u.email}`}>
-                        <option value="member">Member</option>
-                        <option value="admin">Admin</option>
-                      </select>
-                    </td>
-                    <td className="muted whitespace-nowrap">
-                      <When at={u.last_login_at} />
-                    </td>
-                    <td>
-                      <div className="flex justify-end gap-2">
-                      <button className="btn" aria-expanded={settingFor === u.id} onClick={() => setSettingFor(settingFor === u.id ? null : u.id)}>
-                        Set password
-                      </button>
-                      <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
-                        {u.disabled ? "Turn access back on" : "Turn off access"}
-                      </button>
-                      </div>
-                    </td>
+            <div className="relative overflow-x-auto">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>Last sign-in</th>
+                    <th>
+                      <span className="sr-only">Access</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td>
+                        <span className="font-medium">{u.name || u.email}</span> {u.disabled && <span className="badge badge-off ml-1">Access off</span>}
+                        {u.name && <div className="muted text-xs">{u.email}</div>}
+                      </td>
+                      <td>
+                        <select className="input" value={u.role} onChange={(e) => patch(u, { role: e.target.value as User["role"] })} aria-label={`Role for ${u.email}`}>
+                          <option value="member">Member</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </td>
+                      <td className="muted whitespace-nowrap">
+                        <When at={u.last_login_at} />
+                      </td>
+                      <td>
+                        <div className="flex justify-end gap-2">
+                        <button className="btn" aria-expanded={settingFor === u.id} onClick={() => setSettingFor(settingFor === u.id ? null : u.id)}>
+                          Set password
+                        </button>
+                        <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
+                          {u.disabled ? "Turn access back on" : "Turn off access"}
+                        </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         ))}
 
       {tab === "activity" &&
         (!log ? (
           <Skeleton />
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="table">
               <thead>
                 <tr>
@@ -238,7 +240,7 @@ export default function AdminPage() {
             {log.failed_jobs.length === 0 ? (
               <Empty icon="check" title="No failed jobs" />
             ) : (
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table className="table">
                   <thead>
                     <tr>

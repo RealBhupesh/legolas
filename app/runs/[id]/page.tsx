@@ -28,7 +28,7 @@ interface CompanyRow {
 }
 type LogLine = { at: string; line: string };
 interface RunViewData {
-  run: { id: string; thesis_text: string; criteria: Criteria; status: string; stop_reason: string | null; log: LogLine[]; created_at: string; cursor?: { market?: { summary: string } } };
+  run: { id: string; thesis_text: string; criteria: Criteria; status: string; stop_reason: string | null; log: LogLine[]; created_at: string; cursor?: { market?: { summary: string }; list?: { id: string; name: string } } };
   companies: CompanyRow[];
   pages: Array<PageRef & { company_id: string | null }>;
   facts: CompanyFact[];
@@ -147,7 +147,7 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
             tabs={[{ key: "all", label: "All", count: done.length }, ...GROUP_ORDER.map((g) => ({ key: g, label: GROUP_SHORT[g], count: byGroup.get(g)!.length }))]}
           />
           {rows.length > 0 ? (
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <table className="table">
                 <thead>
                   <tr>
@@ -249,6 +249,14 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
             <dd>{cost.fetches}</dd>
             <dt className="muted">Industry</dt>
             <dd>{crit.industry_keywords.slice(0, 5).join(", ") || "Any"}</dd>
+            {run.cursor?.list && (
+              <>
+                <dt className="muted">Source</dt>
+                <dd>
+                  List: <Link href={`/lists/${run.cursor.list.id}`}>{run.cursor.list.name}</Link>
+                </dd>
+              </>
+            )}
             {run.cursor?.market && (
               <>
                 <dt className="muted">Source</dt>
@@ -283,6 +291,7 @@ function StatusBadge({ run, job }: Pick<RunViewData, "run" | "job">) {
 
 function liveText({ job, run, companies }: RunViewData, checked: number): string {
   if (job!.kind !== "run.discover") return `Checking companies, ${checked} of ${companies.length} done`;
+  if (run.cursor?.list) return "Taking companies from your list";
   if (run.cursor?.market) return "Taking companies from the Market list";
   return job!.status === "queued" ? "Waiting for a worker" : "Searching for companies";
 }

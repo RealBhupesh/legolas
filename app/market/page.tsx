@@ -250,7 +250,7 @@ export default function MarketPage() {
                 </div>
               </div>
 
-              <div className="overflow-x-auto transition-opacity" style={{ opacity: stale ? 0.55 : 1 }} aria-busy={stale}>
+              <div className="relative overflow-x-auto transition-opacity" style={{ opacity: stale ? 0.55 : 1 }} aria-busy={stale}>
                 {data.companies.length === 0 ? (
                   <Empty icon="search" title="No companies match">
                     Remove a filter to see more.
@@ -646,7 +646,7 @@ function Changes({ market, def, onError }: { market: MarketId; def: MarketDef; o
       </Empty>
     );
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="table">
         <thead>
           <tr>

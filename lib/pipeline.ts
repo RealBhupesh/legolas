@@ -1,4 +1,5 @@
 import { ExtractionError, type CallContext } from "./ai/client";
+import { seedFromList } from "./lists";
 import { seedFromMarket } from "./market/seed";
 import { estimateInMetric, findMarketEstimate } from "./market/size";
 import { discover, extractFacts, gatherCompany, sanitizePageText } from "./ai/stages";
@@ -62,13 +63,14 @@ export async function discoverMore(db: Db, runId: string): Promise<BatchOutcome>
   const lines: string[] = [];
   const ctx = ctxFor(db, runId, deadline, lines);
   try {
-    if (run.cursor.market) {
-      // A Market run takes its candidates from the stored filter, not from a web search.
-      const { added } = await seedFromMarket(db, runId, run.cursor.market, LIMITS.runCompanies, lines);
+    const { market, list } = run.cursor;
+    if (market || list) {
+      // The candidates come from the stored filter or list, not from a web search.
+      const { added } = market ? await seedFromMarket(db, runId, market, LIMITS.runCompanies, lines) : await seedFromList(db, runId, list!, LIMITS.runCompanies, lines);
       const pending = await repo.pendingCount(db, runId);
       const cursor = { ...run.cursor, discover_rounds: (run.cursor.discover_rounds ?? 0) + 1 };
       if (pending === 0) {
-        const reason = added === 0 && (await repo.runCompanyCount(db, runId)) === 0 ? "No Market companies match this filter." : "Every company this filter matches is already in the run.";
+        const reason = added === 0 && (await repo.runCompanyCount(db, runId)) === 0 ? (market ? "No Market companies match this filter." : "This list has no companies, or was deleted.") : `Every company ${market ? "this filter matches" : "on this list"} is already in the run.`;
         await repo.setRunStatus(db, runId, "complete", reason, cursor);
         return { status: "complete", stopReason: reason, processed: 0, failed: 0, pending: 0 };
       }

@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
 import { addShortlist, listTeam, removeShortlist, shortlistView, updateShortlist } from "@/lib/db/deals";
+import { crmState } from "@/lib/crm/hubspot";
 import { cachedJson, json, requireSession, sameOrigin } from "@/lib/http";
 import { STAGES } from "@/lib/pipeline-stages";
 import { audit, getUser } from "@/lib/users";
@@ -13,8 +14,8 @@ export async function GET(req: NextRequest) {
   const s = await requireSession(req);
   if (!("sessionId" in s)) return s;
   const db = await getDb();
-  const [items, team] = await Promise.all([shortlistView(db), listTeam(db)]);
-  return cachedJson(req, { items, team });
+  const [items, team, crm] = await Promise.all([shortlistView(db), listTeam(db), crmState(db)]);
+  return cachedJson(req, { items, team, crm });
 }
 
 export async function POST(req: NextRequest) {
@@ -33,15 +34,15 @@ export async function POST(req: NextRequest) {
   return json({ ok: true });
 }
 
-const Patch = z.object({ company_id: z.string().min(1).max(64), stage: z.enum(STAGES).optional(), owner_id: z.string().max(64).nullable().optional() });
+const Patch = z.object({ company_id: z.string().min(1).max(64), stage: z.enum(STAGES).optional(), owner_id: z.string().max(64).nullable().optional(), next_step: z.string().trim().max(200).nullable().optional(), due_on: z.iso.date().nullable().optional() });
 
-/** Move a company to another stage or give it an owner. */
+/** Move a company to another stage, give it an owner, or set its next step and when it is due. */
 export async function PATCH(req: NextRequest) {
   const s = await requireSession(req);
   if (!("sessionId" in s)) return s;
   if (!sameOrigin(req)) return json({ error: "bad origin" }, 403);
   const b = Patch.safeParse(await req.json().catch(() => null));
-  if (!b.success || (b.data.stage === undefined && b.data.owner_id === undefined)) return json({ error: "Nothing to change." }, 400);
+  if (!b.success || Object.keys(b.data).length < 2) return json({ error: "Nothing to change." }, 400);
   const db = await getDb();
   const { company_id, ...change } = b.data;
   if (change.owner_id && !(await getUser(db, change.owner_id))) return json({ error: "unknown owner" }, 400);

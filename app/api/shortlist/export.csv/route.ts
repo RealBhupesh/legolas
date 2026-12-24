@@ -14,9 +14,9 @@ export async function GET(req: NextRequest) {
   const items = (await shortlistView(db)) as Array<Record<string, unknown>>;
   await audit(db, s.user.id, "export.shortlist_csv", null, { rows: items.length });
   const csv = toCsv(
-    ["company", "stage", "owner", "domain", "website", "hq_city", "hq_state", "group", "score", "group_reason", "flags", "thesis", "run_id", "sale_signals", "sale_signal_caution", "added_at"],
+    ["company", "stage", "owner", "next_step", "due_on", "domain", "website", "hq_city", "hq_state", "group", "score", "group_reason", "flags", "thesis", "run_id", "sale_signals", "sale_signal_caution", "added_at"],
     items.map((i) => [
-      i.display_name, i.stage, i.owner_email, i.primary_domain, i.website_url, i.hq_city, i.hq_state, i.result_group, i.score, i.group_reason,
+      i.display_name, i.stage, i.owner_email, i.next_step, i.due_on, i.primary_domain, i.website_url, i.hq_city, i.hq_state, i.result_group, i.score, i.group_reason,
       ((i.flags as string[]) ?? []).join("; "), i.thesis_text, i.run_id, i.signal_tier, i.signal_caution, i.added_at,
     ]),
   );

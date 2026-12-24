@@ -168,6 +168,7 @@ function CriteriaEditor({ c, set }: { c: Criteria; set: (c: Criteria) => void })
   );
 }
 
+type ListSource = { id: string; name: string; total: number | null; cap: number };
 type MarketSource = { query: string; summary: string; total: number | null; cap: number | null };
 
 export default function SearchPage() {
@@ -178,6 +179,8 @@ export default function SearchPage() {
   const [error, setError] = useState<string | null>(null);
   // Set when the user came from the Market page: the run checks those companies instead of searching the web.
   const [market, setMarket] = useState<MarketSource | null>(null);
+  // Set when the user came from an imported list: the run checks those companies.
+  const [list, setList] = useState<ListSource | null>(null);
   const { data, error: runsError } = useApi<{ runs: RunListItem[] }>("/api/runs");
   const runs = data?.runs;
 
@@ -189,6 +192,7 @@ export default function SearchPage() {
     setThesis((params.get("thesis") ?? "").slice(0, 500));
     setCriteria(null);
     setMarket(null);
+    setList(null);
     setError(null);
     const from = params.get("from");
     if (from)
@@ -199,6 +203,14 @@ export default function SearchPage() {
           setCriteria(d.run.criteria);
         })
         .catch(() => setError("Could not load that run's criteria."));
+    const listId = params.get("list");
+    if (listId) {
+      setList({ id: listId, name: "your list", total: null, cap: 12 });
+      send<{ list: { name: string }; companies: unknown[]; run_cap: number }>("GET", `/api/lists/${encodeURIComponent(listId)}`)
+        .then((d) => setList((l) => l && { ...l, name: d.list.name, total: d.companies.length, cap: d.run_cap }))
+        .catch((e: Error) => (setList(null), setError(e.message)));
+      return;
+    }
     const query = params.get("market");
     if (query === null) return;
     const f = marketFiltersFromParams(new URLSearchParams(query));
@@ -232,7 +244,7 @@ export default function SearchPage() {
   const run = () =>
     criteria &&
     act("run", async () => {
-      const d = await send<{ runId: string }>("POST", "/api/runs", { thesis, criteria, ...(market ? { market: market.query } : {}) });
+      const d = await send<{ runId: string }>("POST", "/api/runs", { thesis, criteria, ...(market ? { market: market.query } : list ? { list: list.id } : {}) });
       invalidate("/api/runs");
       router.push(`/runs/${d.runId}`);
     });
@@ -242,6 +254,15 @@ export default function SearchPage() {
       <UrlQuery onChange={start} />
       <section className="mx-auto max-w-[720px] pt-4 sm:pt-14">
         <h1 className="mb-5 text-center text-[1.75rem]">What do you want to buy?</h1>
+        {list && (
+          <div className="mb-3 rounded-lg px-3 py-2.5 text-[13px]" style={{ background: "var(--accent-bg)" }}>
+            <p>
+              <span className="font-medium">From a list:</span> {list.name}
+              {list.total !== null && `, ${list.total.toLocaleString()} ${list.total === 1 ? "company" : "companies"}. ${list.total > list.cap ? `This run checks ${list.cap} of them, starting with ones not checked before` : "This run checks all of them"}`}.
+            </p>
+            <p className="muted mt-1">Describe what you want to buy, so each company can be scored against it.</p>
+          </div>
+        )}
         {market && (
           <div className="mb-3 rounded-lg px-3 py-2.5 text-[13px]" style={{ background: "var(--accent-bg)" }}>
             <p>
@@ -292,7 +313,7 @@ export default function SearchPage() {
           </div>
         </div>
 
-        {!criteria && !market && (
+        {!criteria && !market && !list && (
           <div className="mt-4 flex flex-wrap justify-center gap-2">
             {EXAMPLES.map((e) => (
               <button key={e} className="chip muted" onClick={() => edit(e)}>
@@ -316,7 +337,7 @@ export default function SearchPage() {
             <CriteriaEditor c={criteria} set={setCriteria} />
             <div className="sticky bottom-0 mt-3 flex flex-wrap items-center gap-3 py-3" style={{ background: "var(--bg)" }}>
               <button className="btn btn-primary" disabled={!!busy || market?.total === 0} onClick={run}>
-                {busy === "run" ? "Starting…" : market ? "Check these companies" : "Find companies"}
+                {busy === "run" ? "Starting…" : market || list ? "Check these companies" : "Find companies"}
               </button>
               <span className="muted text-xs">Up to 12 companies, checked in the background. Each run stops at its spend cap.</span>
             </div>
@@ -336,7 +357,7 @@ export default function SearchPage() {
               Describe what you want to buy above, or start from the <Link href="/market">Market</Link>.
             </Empty>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <table className="table">
                 <thead>
                   <tr>

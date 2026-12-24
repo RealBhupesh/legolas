@@ -38,7 +38,7 @@ export default function UpdatesPage() {
         <div className="min-w-0 space-y-12">
           {data.updates.length === 0 && (
             <Empty icon="bell" title="No updates yet">
-              Each Monday the license records are refreshed. What changed for your pipeline, and companies that newly show strong sale signals, will be listed here.
+              Each Monday the license records are refreshed. Next steps that are due, what changed for your pipeline, and companies that newly show strong sale signals, will be listed here.
             </Empty>
           )}
           {data.updates.map((u) => (
@@ -97,7 +97,7 @@ function CompanyName({ id, name }: { id: string; name: string }) {
 }
 
 function UpdateView({ u }: { u: Update }) {
-  const { pipeline, leads, leads_total, market: m, refresh_error, records_from } = u.content;
+  const { pipeline, due, leads, leads_total, market: m, refresh_error, records_from } = u.content;
   const counts = [
     [m.joined, "newly licensed"],
     [m.left, "no longer licensed"],
@@ -119,6 +119,22 @@ function UpdateView({ u }: { u: Update }) {
         </p>
       )}
       <div className="space-y-6 text-[13px]">
+        {!!due?.length && (
+          <section>
+            <h3 className="mb-2">Next steps due</h3>
+            <ul className="space-y-2.5">
+              {due.map((d) => (
+                <li key={d.id}>
+                  <CompanyName id={d.id} name={d.name} /> <span className="muted">{fmtDate(`${d.due_on}T00:00:00`)}</span>
+                  <div>
+                    {d.step}
+                    {d.owner && <span className="muted"> ({d.owner})</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
         <section>
           <h3 className="mb-2">Your pipeline</h3>
           {pipeline.length === 0 && <p className="muted">No changes.</p>}

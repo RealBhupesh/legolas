@@ -1,13 +1,15 @@
 "use client";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import type { PushResult } from "@/lib/crm/hubspot";
 import { STAGE_LABEL, STAGES, type Stage } from "@/lib/pipeline-stages";
-import { prefetch, useApi } from "../api-client";
+import { invalidate, prefetch, send, useApi } from "../api-client";
 import { Icon } from "../icons";
-import { Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, SaveButton, SignalBadge, Skeleton, StageSelect, titleCase, updatePipeline, type PipelineItem, type TeamMember } from "../ui";
+import { dueLabel, Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, SaveButton, SignalBadge, Skeleton, StageSelect, titleCase, updatePipeline, type PipelineChange, type PipelineItem, type TeamMember } from "../ui";
 
 export default function PipelinePage() {
-  const { data, error: loadError } = useApi<{ items: PipelineItem[]; team: TeamMember[] }>("/api/shortlist");
+  const { data, error: loadError } = useApi<{ items: PipelineItem[]; team: TeamMember[]; crm: Crm }>("/api/shortlist");
+  useApi("/api/shortlist", { pollMs: data?.crm.working ? 3000 : null });
   const [view, setView] = useState<"board" | "table">("board");
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -15,16 +17,17 @@ export default function PipelinePage() {
   }, []);
 
   if (!data) return loadError ? <ErrorNote>{loadError}</ErrorNote> : <Skeleton rows={8} />;
-  const { items, team } = data;
+  const { items, team, crm } = data;
+  const due = items.filter((i) => i.stage !== "passed" && i.due_on && dueLabel(i.due_on).late).length;
   const open = items.filter((i) => i.stage !== "passed").length;
-  const change = (id: string, c: { stage?: Stage; owner_id?: string | null }) => {
+  const change = (id: string, c: PipelineChange) => {
     setError(null);
     updatePipeline(id, c).catch((e: Error) => setError(e.message));
   };
 
   return (
     <div>
-      <PageHeader title="Pipeline" sub={items.length ? `${open} active, ${items.length - open} passed` : undefined}>
+      <PageHeader title="Pipeline" sub={items.length ? `${open} active, ${items.length - open} passed${due ? `, ${due} due` : ""}` : undefined}>
         {items.length > 0 && (
           <>
             <div className="flex rounded-lg p-0.5" style={{ background: "var(--off-bg)" }} role="group" aria-label="Layout">
@@ -43,6 +46,21 @@ export default function PipelinePage() {
                 </button>
               ))}
             </div>
+            {crm.configured && (
+              <button
+                className="btn"
+                disabled={crm.working || open === 0}
+                title="Adds companies and contacts that HubSpot does not have yet. Nothing already there is changed."
+                onClick={() => {
+                  setError(null);
+                  send("POST", "/api/crm/push")
+                    .catch((e: Error) => setError(e.message))
+                    .finally(() => invalidate("/api/shortlist"));
+                }}
+              >
+                {crm.working ? "Sending to HubSpot…" : "Send to HubSpot"}
+              </button>
+            )}
             <a className="btn" href="/api/shortlist/export.csv">
               <Icon name="download" size={14} />
               Export
@@ -55,20 +73,22 @@ export default function PipelinePage() {
           <ErrorNote>{error ?? loadError}</ErrorNote>
         </div>
       )}
+      {crm.configured && !crm.working && (crm.last || crm.error) && <CrmResult crm={crm} />}
       {items.length === 0 ? (
         <Empty icon="star" title="Nothing here yet">
-          Star a company in a run or on the <Link href="/market">Market</Link> to start working on it.
+          Star a company in a run or on the <Link href="/market">Market</Link>, or <Link href="/lists">bring in your own list</Link>.
         </Empty>
       ) : view === "board" ? (
         <Board items={items} team={team} change={change} />
       ) : (
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="table">
             <thead>
               <tr>
                 <th>Company</th>
                 <th>Stage</th>
                 <th>Owner</th>
+                <th>Next step</th>
                 <th>Result</th>
                 <th>Est. revenue</th>
                 <th>Sale signals</th>
@@ -90,6 +110,10 @@ export default function PipelinePage() {
                   </td>
                   <td>
                     <OwnerSelect label={`Owner of ${i.display_name}`} value={i.owner_id} team={team} onChange={(owner_id) => change(i.company_id, { owner_id })} />
+                  </td>
+                  <td className="min-w-[140px]">
+                    <NextStep i={i} />
+                    {!i.next_step && !i.due_on && <span className="muted">—</span>}
                   </td>
                   <td className="whitespace-nowrap">
                     {i.result_group ? (
@@ -116,6 +140,37 @@ export default function PipelinePage() {
   );
 }
 
+interface Crm {
+  configured: boolean;
+  working: boolean;
+  last: PushResult | null;
+  error: string | null;
+}
+function CrmResult({ crm: { last, error } }: { crm: Crm }) {
+  if (error || !last) return <p className="mb-4 text-[13px]" style={{ color: "var(--bad)" }}>Sending to HubSpot failed: {error}</p>;
+  const n = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`;
+  const added = [last.companies_added && n(last.companies_added, "company", "companies"), last.contacts_added && n(last.contacts_added, "contact", "contacts")].filter(Boolean).join(" and ");
+  const found = last.companies_found + last.contacts_found;
+  return (
+    <p className="muted mb-4 text-[13px]">
+      Sent to HubSpot {fmtDate(last.at)}: {added ? `${added} added` : "nothing new to add"}
+      {found > 0 && `, ${found} already there`}.{" "}
+      {last.error && <span style={{ color: "var(--bad)" }}>{last.failed > 1 ? `${last.failed} companies failed. ` : ""}{last.error}</span>}
+    </p>
+  );
+}
+
+function NextStep({ i }: { i: PipelineItem }) {
+  if (!i.next_step && !i.due_on) return null;
+  const due = i.due_on && i.stage !== "passed" ? dueLabel(i.due_on) : null;
+  return (
+    <div className="text-xs">
+      {i.next_step && <div className="break-words">{i.next_step}</div>}
+      {due && <div style={{ color: due.late ? "var(--warn)" : "var(--muted)" }}>{due.text}</div>}
+    </div>
+  );
+}
+
 const place = (i: PipelineItem) => [i.hq_city, i.county ? `${titleCase(i.county)} County` : i.hq_state].filter(Boolean).join(", ") || i.primary_domain || "Location unknown";
 const estimate = (i: PipelineItem) => (i.revenue_low != null && i.revenue_high != null ? `${money(i.revenue_low)}–${money(i.revenue_high)}` : null);
 
@@ -128,7 +183,7 @@ function CompanyLink({ i }: { i: PipelineItem }) {
 }
 
 /** Drag a card between columns, or use its stage menu from the keyboard or a phone. */
-function Board({ items, team, change }: { items: PipelineItem[]; team: TeamMember[]; change: (id: string, c: { stage?: Stage; owner_id?: string | null }) => void }) {
+function Board({ items, team, change }: { items: PipelineItem[]; team: TeamMember[]; change: (id: string, c: PipelineChange) => void }) {
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<Stage | null>(null);
   return (
@@ -183,6 +238,11 @@ function Board({ items, team, change }: { items: PipelineItem[]; team: TeamMembe
                       </span>
                     )}
                   </div>
+                  {(i.next_step || i.due_on) && (
+                    <div className="mt-2">
+                      <NextStep i={i} />
+                    </div>
+                  )}
                   <div className="rule mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2">
                     <StageSelect className="select-quiet" label={`Stage for ${i.display_name}`} value={i.stage} onChange={(s) => change(i.company_id, { stage: s })} />
                     <OwnerSelect className="select-quiet" label={`Owner of ${i.display_name}`} value={i.owner_id} team={team} onChange={(owner_id) => change(i.company_id, { owner_id })} />

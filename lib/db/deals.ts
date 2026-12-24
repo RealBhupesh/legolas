@@ -6,7 +6,7 @@ import { newId, type Db } from "./index";
 
 export async function shortlistView(db: Db) {
   const r = await db.query(
-    `SELECT s.company_id, s.added_at, s.stage, s.stage_at, s.owner_id, u.name AS owner_name, u.email AS owner_email,
+    `SELECT s.company_id, s.added_at, s.stage, s.stage_at, s.next_step, s.due_on::text AS due_on, s.owner_id, u.name AS owner_name, u.email AS owner_email,
             c.display_name, c.primary_domain, c.website_url, c.hq_city, c.hq_state, c.county,
             e.revenue_low, e.revenue_high, g.tier AS signal_tier, g.caution AS signal_caution, (SELECT COUNT(*)::int FROM company_notes n WHERE n.company_id = s.company_id) AS notes,
             latest.run_id, latest.result_group, latest.score, latest.group_reason, latest.flags, latest.thesis_text
@@ -33,14 +33,16 @@ export async function removeShortlist(db: Db, companyId: string) {
   await db.query(`DELETE FROM shortlist WHERE company_id=$1`, [companyId]);
 }
 
-/** Change a shortlisted company's stage or owner (null clears the owner). False when it is not shortlisted. */
-export async function updateShortlist(db: Db, companyId: string, p: { stage?: Stage; owner_id?: string | null }): Promise<boolean> {
+/** Change a shortlisted company's stage, owner or next step (null clears the owner, step or date). False when it is not shortlisted. */
+export async function updateShortlist(db: Db, companyId: string, p: { stage?: Stage; owner_id?: string | null; next_step?: string | null; due_on?: string | null }): Promise<boolean> {
   const r = await db.query(
     `UPDATE shortlist SET stage = COALESCE($2, stage),
             stage_at = CASE WHEN $2::text IS NOT NULL AND $2 <> stage THEN now() ELSE stage_at END,
-            owner_id = CASE WHEN $3::boolean THEN $4 ELSE owner_id END
+            owner_id = CASE WHEN $3::boolean THEN $4 ELSE owner_id END,
+            next_step = CASE WHEN $5::boolean THEN $6 ELSE next_step END,
+            due_on = CASE WHEN $7::boolean THEN $8::date ELSE due_on END
      WHERE company_id=$1 RETURNING company_id`,
-    [companyId, p.stage ?? null, p.owner_id !== undefined, p.owner_id ?? null],
+    [companyId, p.stage ?? null, p.owner_id !== undefined, p.owner_id ?? null, p.next_step !== undefined, p.next_step || null, p.due_on !== undefined, p.due_on || null],
   );
   return r.rows.length > 0;
 }
@@ -53,7 +55,7 @@ export async function listTeam(db: Db) {
 /** One company's permanent record: public data, latest checked evidence, runs, page snapshots, events and notes. */
 export async function companyView(db: Db, id: string) {
   const one = async (sql: string) => (await db.query(sql, [id])).rows;
-  const [company, size, signals, shortlist, runs, snapshots, events, notes] = await Promise.all([
+  const [company, size, signals, shortlist, runs, snapshots, events, notes, contacts, lists] = await Promise.all([
     one(`SELECT id, display_name, primary_domain, website_url, website_checked_at, website_match->>'basis' AS website_basis, hq_city, hq_state,
                 county, address, zip, formed_on::text AS formed_on, entity_type, naics, phone, sole_proprietor, first_seen_at, last_seen_at,
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object('market', m.market, 'active', m.active, 'licenses', m.licenses, 'classes', m.classes,
@@ -62,7 +64,7 @@ export async function companyView(db: Db, id: string) {
          FROM companies WHERE id=$1`),
     one(`SELECT method, confidence, revenue_low, revenue_high, employees, basis_year, detail FROM size_estimates WHERE company_id=$1`),
     one(`SELECT score, tier, signals, caution FROM sale_signals WHERE company_id=$1`),
-    one(`SELECT stage, owner_id, added_at FROM shortlist WHERE company_id=$1`),
+    one(`SELECT stage, owner_id, added_at, next_step, due_on::text AS due_on FROM shortlist WHERE company_id=$1`),
     one(`SELECT rc.run_id, r.thesis_text, r.created_at, rc.status, rc.result_group, rc.score, rc.score_parts, rc.missing, rc.flags, rc.group_reason
          FROM run_companies rc JOIN runs r ON r.id = rc.run_id WHERE rc.company_id=$1 ORDER BY r.created_at DESC`),
     one(`SELECT id, run_id, url, content_type, text_status, retrieved_at, content_hash, length(text)::int AS text_chars
@@ -70,6 +72,8 @@ export async function companyView(db: Db, id: string) {
     one(`SELECT id, kind, occurred_at, detected_at, source_url, quote, data FROM company_events WHERE company_id=$1 ORDER BY detected_at DESC LIMIT 100`),
     one(`SELECT n.id, n.body, n.created_at, n.user_id, u.name, u.email FROM company_notes n JOIN users u ON u.id = n.user_id
          WHERE n.company_id=$1 ORDER BY n.created_at DESC`),
+    one(`SELECT id, name, title, email, phone FROM contacts WHERE company_id=$1 ORDER BY created_at, id`),
+    one(`SELECT l.id, l.name, m.website FROM list_members m JOIN lists l ON l.id = m.list_id WHERE m.company_id=$1 ORDER BY l.created_at DESC LIMIT 5`),
   ]);
   if (!company[0]) return null;
   // Facts from the newest run that finished checking this company.
@@ -81,7 +85,7 @@ export async function companyView(db: Db, id: string) {
       ])
     : [{ rows: [] }, { rows: [] }];
   return {
-    company: company[0], size: size[0] ?? null, signals: signals[0] ?? null, shortlist: shortlist[0] ?? null, runs, snapshots, events, notes,
+    company: company[0], size: size[0] ?? null, signals: signals[0] ?? null, shortlist: shortlist[0] ?? null, runs, snapshots, events, notes, contacts, lists,
     facts: facts.rows, financial: financial.rows.map((r) => r.data),
   };
 }
@@ -95,6 +99,25 @@ export async function addNote(db: Db, companyId: string, userId: string, body: s
 /** People delete their own notes; admins can delete any. */
 export async function deleteNote(db: Db, id: string, user: { id: string; role: string }): Promise<boolean> {
   return (await db.query(`DELETE FROM company_notes WHERE id=$1 AND (user_id=$2 OR $3) RETURNING id`, [id, user.id, user.role === "admin"])).rows.length > 0;
+}
+
+export interface ContactInput {
+  name: string;
+  title?: string;
+  email?: string;
+  phone?: string;
+}
+/** A person to talk to at a company, entered by the team. */
+export async function addContact(db: Db, companyId: string, userId: string, c: ContactInput): Promise<string> {
+  const id = newId("ct_");
+  await db.query(`INSERT INTO contacts (id, company_id, name, title, email, phone, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)`, [
+    id, companyId, c.name, c.title || null, c.email || null, c.phone || null, userId,
+  ]);
+  return id;
+}
+
+export async function deleteContact(db: Db, id: string): Promise<string | null> {
+  return (await db.query<{ company_id: string }>(`DELETE FROM contacts WHERE id=$1 RETURNING company_id`, [id])).rows[0]?.company_id ?? null;
 }
 
 export async function listViews(db: Db) {
