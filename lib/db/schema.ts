@@ -282,4 +282,26 @@ CREATE TABLE IF NOT EXISTS size_models (
   passed boolean NOT NULL,
   detail jsonb NOT NULL
 );
+
+-- Deal pipeline: every shortlisted company sits in one stage and may have an owner.
+ALTER TABLE shortlist ADD COLUMN IF NOT EXISTS stage text NOT NULL DEFAULT 'new';
+ALTER TABLE shortlist ADD COLUMN IF NOT EXISTS owner_id text REFERENCES users(id);
+ALTER TABLE shortlist ADD COLUMN IF NOT EXISTS stage_at timestamptz NOT NULL DEFAULT now();
+CREATE TABLE IF NOT EXISTS company_notes (
+  id text PRIMARY KEY,
+  company_id text NOT NULL REFERENCES companies(id),
+  user_id text NOT NULL REFERENCES users(id),
+  body text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS company_notes_company ON company_notes (company_id, created_at);
+-- Named Market filters, shared by the whole team.
+CREATE TABLE IF NOT EXISTS saved_views (
+  id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id),
+  name text NOT NULL,
+  query text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS company_events_detected ON company_events (detected_at DESC);
 `;

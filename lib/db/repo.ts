@@ -245,23 +245,6 @@ export async function savePage(db: Db, runId: string | null, companyId: string |
 }
 
 /** Every dated snapshot stored for one company, newest first, across all runs. */
-export async function companyHistory(db: Db, companyId: string) {
-  const company = await db.query(`SELECT * FROM companies WHERE id=$1`, [companyId]);
-  if (!company.rows[0]) return null;
-  const runs = await db.query(
-    `SELECT rc.run_id, r.thesis_text, r.created_at, rc.status, rc.result_group, rc.score
-     FROM run_companies rc JOIN runs r ON r.id = rc.run_id WHERE rc.company_id=$1 ORDER BY r.created_at DESC`,
-    [companyId],
-  );
-  const snapshots = await db.query(
-    `SELECT id, run_id, url, content_type, text_status, retrieved_at, content_hash, length(text)::int AS text_chars
-     FROM pages WHERE company_id=$1 ORDER BY retrieved_at DESC`,
-    [companyId],
-  );
-  const events = await db.query(`SELECT * FROM company_events WHERE company_id=$1 ORDER BY detected_at DESC`, [companyId]);
-  return { company: company.rows[0], runs: runs.rows, snapshots: snapshots.rows, events: events.rows };
-}
-
 export async function saveFacts(db: Db, runId: string, facts: CompanyFact[], financial: FinancialFact[]) {
   await insertMany(
     db,
@@ -439,28 +422,4 @@ export async function listRuns(db: Db) {
      FROM runs r LEFT JOIN users u ON u.id = r.session_id ORDER BY r.created_at DESC LIMIT 20`,
   );
   return r.rows;
-}
-
-export async function shortlistView(db: Db) {
-  const r = await db.query(
-    `SELECT s.company_id, s.added_at, c.display_name, c.primary_domain, c.website_url, c.hq_city, c.hq_state,
-            latest.run_id, latest.result_group, latest.score, latest.group_reason, latest.flags, latest.thesis_text
-     FROM shortlist s JOIN companies c ON c.id = s.company_id
-     LEFT JOIN LATERAL (
-       SELECT rc.run_id, rc.result_group, rc.score, rc.group_reason, rc.flags, r.thesis_text
-       FROM run_companies rc JOIN runs r ON r.id = rc.run_id
-       WHERE rc.company_id = s.company_id AND rc.status = 'done'
-       ORDER BY r.created_at DESC LIMIT 1
-     ) latest ON true
-     ORDER BY s.added_at DESC`,
-  );
-  return r.rows;
-}
-
-export async function addShortlist(db: Db, companyId: string) {
-  await db.query(`INSERT INTO shortlist (company_id) VALUES ($1) ON CONFLICT DO NOTHING`, [companyId]);
-}
-
-export async function removeShortlist(db: Db, companyId: string) {
-  await db.query(`DELETE FROM shortlist WHERE company_id=$1`, [companyId]);
 }

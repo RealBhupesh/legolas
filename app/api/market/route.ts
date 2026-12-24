@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
 import { getDb } from "@/lib/db";
+import { listViews } from "@/lib/db/deals";
 import { LIMITS } from "@/lib/config";
-import { json, requireSession } from "@/lib/http";
+import { cachedJson, requireSession } from "@/lib/http";
 import { marketFiltersFromParams } from "@/lib/market/seed";
 import { marketCompanies, marketStats } from "@/lib/market/view";
 
@@ -16,9 +17,10 @@ export async function GET(req: NextRequest) {
   );
   const working = jobs.rows.some((j) => j.status === "queued" || j.status === "running");
   const version = working ? null : JSON.stringify(jobs.rows);
-  const [stats, list] = await Promise.all([
+  const [stats, list, views] = await Promise.all([
     marketStats(db, version),
     marketCompanies(db, marketFiltersFromParams(req.nextUrl.searchParams), version),
+    listViews(db),
   ]);
-  return json({ stats, ...list, jobs: jobs.rows, can_manage: s.user.role === "admin", run_cap: LIMITS.runCompanies });
+  return cachedJson(req, { stats, ...list, views, jobs: jobs.rows, can_manage: s.user.role === "admin", run_cap: LIMITS.runCompanies });
 }

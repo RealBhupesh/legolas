@@ -17,6 +17,7 @@ export interface MarketFilters {
 }
 
 export const PAGE_SIZE = 50;
+export const EXPORT_LIMIT = 25_000;
 
 const CACHE_TTL_MS = 30_000;
 let cache = { version: "", entries: new Map<string, { at: number; value: Promise<unknown> }>() };
@@ -74,7 +75,7 @@ async function readStats(db: Db) {
   return { ...r.rows[0], counties: counties.rows, size_model: model.rows[0] ?? null };
 }
 
-export async function marketCompanies(db: Db, f: MarketFilters, version: string | null = null) {
+export async function marketCompanies(db: Db, f: MarketFilters, version: string | null = null, limit = PAGE_SIZE) {
   const where = ["m.market = $1", "m.active"];
   const params: unknown[] = [TX_HVAC];
   const add = (sqlWithSlot: string, v: unknown) => {
@@ -111,18 +112,18 @@ export async function marketCompanies(db: Db, f: MarketFilters, version: string 
     db.query(
       `WITH page AS (
          SELECT c.id, row_number() OVER (ORDER BY ${order}) AS pos FROM ${needsSize || f.sort === "size" ? withSize : members}
-         WHERE ${whereSql} ORDER BY ${order} LIMIT ${PAGE_SIZE} OFFSET ${page * PAGE_SIZE}
+         WHERE ${whereSql} ORDER BY ${order} LIMIT ${limit} OFFSET ${page * limit}
        )
-       SELECT c.id, c.display_name, c.county, c.hq_city, c.zip, c.formed_on, c.entity_type, c.naics, c.primary_domain, c.website_url,
+       SELECT c.id, c.display_name, c.county, c.hq_city, c.zip, c.formed_on::text AS formed_on, c.entity_type, c.naics, c.primary_domain, c.website_url,
               c.website_checked_at, c.website_match->>'basis' AS website_basis,
               c.identity_keys->'tx_ac_licenses' AS licenses, c.identity_keys->'tx_ac_classes' AS classes,
               c.identity_keys->'tx_ac_license_holders' AS holders, c.sole_proprietor,
               e.method AS size_method, e.confidence AS size_confidence, e.revenue_low, e.revenue_high, e.payroll, e.employees,
-              e.basis_year, e.detail AS size_detail
+              e.basis_year, EXISTS (SELECT 1 FROM shortlist s WHERE s.company_id = c.id) AS saved
        FROM page JOIN companies c ON c.id = page.id LEFT JOIN size_estimates e ON e.company_id = c.id
        ORDER BY page.pos`,
       params,
     ),
   ]);
-  return { total: Number(total.rows[0]?.n ?? 0), page: page + 1, page_size: PAGE_SIZE, companies: rows.rows };
+  return { total: Number(total.rows[0]?.n ?? 0), page: page + 1, page_size: limit, companies: rows.rows };
 }

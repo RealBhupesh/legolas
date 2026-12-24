@@ -1,43 +1,33 @@
 "use client";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { invalidate, prefetch, send, useApi } from "../api-client";
+import { Icon } from "../icons";
+import { UrlQuery } from "../url-query";
+import { describeEvent } from "../events";
+import { ago, Empty, ErrorNote, money, PageHeader, Popover, SaveButton, Skeleton, Tabs, titleCase } from "../ui";
 
 type Company = {
   id: string;
   display_name: string;
   county: string | null;
   hq_city: string | null;
-  zip: string | null;
   formed_on: string | null;
   entity_type: string | null;
-  naics: string | null;
   primary_domain: string | null;
   website_url: string | null;
   website_checked_at: string | null;
-  website_basis: string | null;
   licenses: string[] | null;
   classes: string[] | null;
-  holders: string[] | null;
-  sole_proprietor: boolean;
   size_method: "ppp" | "model" | null;
   size_confidence: string | null;
   revenue_low: number | null;
   revenue_high: number | null;
-  payroll: number | null;
-  employees: number | null;
   basis_year: number | null;
-  size_detail: SizeDetail | null;
+  saved: boolean;
 };
-type SizeDetail = {
-  formula: string;
-  loan?: { number: string; approved: string; draw: string; amount: number; jobs_reported: number | null; borrower: string; address: string; naics: string };
-  other_loans?: number;
-  flags?: string[];
-  cross_check?: string | null;
-  check?: string;
-  caution: string;
-  benchmark: { source: string; source_url: string };
-};
-type SizeModel = { fitted_at: string; n_train: number; n_test: number; within_50: number; baseline_within_50: number; range_coverage: number; passed: boolean };
+type SizeModel = { n_test: number; within_50: number; baseline_within_50: number; passed: boolean };
 type Stats = {
   companies: number;
   sole_proprietors: number;
@@ -49,411 +39,642 @@ type Stats = {
   licenses: number;
   last_import: string | null;
   with_ppp: number;
-  with_model: number;
   size_model: SizeModel | null;
   counties: Array<{ county: string; n: number }>;
 };
-type Job = { kind: string; status: string; attempts: number; last_error: string | null; created_at: string; finished_at: string | null };
-type Data = { stats: Stats; total: number; page: number; page_size: number; companies: Company[]; jobs: Job[]; can_manage: boolean; run_cap: number };
+type Job = { kind: string; status: string; last_error: string | null; finished_at: string | null };
+type View = { id: string; name: string; query: string; user_id: string };
+type Data = { stats: Stats; total: number; page: number; page_size: number; companies: Company[]; views: View[]; jobs: Job[]; can_manage: boolean; run_cap: number };
+type Change = { id: string; kind: string; detected_at: string; data: Record<string, unknown>; company_id: string; display_name: string; county: string | null; saved: boolean };
 
-const ENTITY: Record<string, string> = { CL: "LLC", CT: "Corporation", PL: "LP", CP: "Professional corp.", CF: "Foreign corp.", CI: "Foreign LLC", PF: "Foreign LP" };
 const JOB_LABEL: Record<string, string> = {
-  "market.import_tx_hvac": "License and registry import",
+  "market.import_tx_hvac": "License import",
   "market.find_websites": "Website search",
   "market.import_ppp": "PPP loan download",
   "market.estimate_sizes": "Size estimates",
 };
+const DEFAULTS = { q: "", county: "", website: "", kind: "business", formed_before: "", revenue_min: "", revenue_max: "", size: "", sort: "licenses", page: "" };
+type Filters = typeof DEFAULTS;
+const TABS = ["companies", "changes", "coverage"] as const;
+type Tab = (typeof TABS)[number];
 
-function money(v: number) {
-  return v >= 1e6 ? `$${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : `$${Math.round(v / 1e3)}k`;
-}
+const pct = (n: number, d: number) => (d ? `${Math.round((n / d) * 100)}%` : "0%");
 
-function pct(n: number, d: number) {
-  return d ? `${Math.round((n / d) * 100)}%` : "0%";
+/** The filter as query text, with empty values left out. "kind" is always kept: no value means everyone. */
+function toQuery(f: Filters, page = true): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if ((v || k === "kind") && (page || k !== "page") && !(k === "sort" && v === "licenses")) p.set(k, v);
+  return p.toString();
 }
-function holderName(h: string) {
-  const m = /^([^,]+),\s*(.+)$/.exec(h);
-  const s = m ? `${m[2]} ${m[1]}` : h;
-  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
-}
-function title(s: string) {
-  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+function fromQuery(q: string): Filters {
+  const p = new URLSearchParams(q);
+  return Object.fromEntries(Object.entries(DEFAULTS).map(([k, d]) => [k, p.get(k) ?? d])) as Filters;
 }
 
 export default function MarketPage() {
-  const [data, setData] = useState<Data | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [filters, setFilters] = useState({ q: "", county: "", website: "", kind: "business", formed_before: "", revenue_min: "", revenue_max: "", size: "", sort: "licenses", page: 1 });
-  const [batch, setBatch] = useState(25);
-  const [open, setOpen] = useState<string | null>(null);
+  const router = useRouter();
+  // Null until the address bar has been read, so the first request already carries its filter.
+  const [filters, setFilters] = useState<Filters | null>(null);
+  const [tab, setTab] = useState<Tab>("companies");
+  const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [name, setName] = useState("");
 
-  const load = useCallback(async () => {
-    const p = new URLSearchParams();
-    for (const [k, v] of Object.entries(filters)) if (v) p.set(k, String(v));
-    const r = await fetch(`/api/market?${p}`);
-    if (r.status === 401) return (window.location.href = "/login");
-    if (!r.ok) return setError(`Could not load the market (${r.status}).`);
-    setError(null);
-    setData(await r.json());
-  }, [filters]);
-
-  useEffect(() => {
-    const t = setTimeout(load, 250);
-    return () => clearTimeout(t);
-  }, [load]);
-
-  const working = data?.jobs.some((j) => j.status === "queued" || j.status === "running");
-  useEffect(() => {
-    if (!working) return;
-    const t = setInterval(load, 5000);
-    return () => clearInterval(t);
-  }, [working, load]);
-
-  async function queue(path: "import" | "websites" | "sizes", download = false) {
-    setNotice(null);
-    const r = await fetch(`/api/market/${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: path === "websites" ? JSON.stringify({ limit: batch }) : path === "sizes" ? JSON.stringify({ download }) : "{}",
-    });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) setNotice(d.error ?? `That did not work (${r.status}).`);
-    else
-      setNotice(
-        path === "import"
-          ? "Import queued. It takes a few minutes and costs nothing."
-          : path === "sizes"
-            ? download
-              ? "PPP download queued. It reads about 5 GB from SBA and takes 20–30 minutes. Free."
-              : "Size estimates queued. They take under a minute."
-            : `Website search queued for ${batch} companies, at most $${d.max_search_usd.toFixed(2)} in search fees.`,
-      );
-    load();
+  const written = useRef<string | null>(null);
+  function readUrl(search: string) {
+    if (search === written.current) return;
+    const p = new URLSearchParams(search);
+    const f = fromQuery(search);
+    setFilters(f);
+    setName(f.q);
+    const t = p.get("tab") as Tab;
+    setTab(TABS.includes(t) ? t : "companies");
   }
+  const query = filters && toQuery(filters);
+  useEffect(() => {
+    if (query === null) return;
+    const p = new URLSearchParams(query === toQuery(DEFAULTS) ? "" : query);
+    if (tab !== "companies") p.set("tab", tab);
+    const search = (written.current = p.toString());
+    if (search !== window.location.search.slice(1)) window.history.replaceState(null, "", search ? `/market?${search}` : "/market");
+  }, [query, tab]);
 
-  const set = (k: keyof typeof filters, v: string | number) => setFilters((f) => ({ ...f, [k]: v, page: k === "page" ? Number(v) : 1 }));
+  const url = query === null ? null : `/api/market?${query}`;
+  const { data, error, stale } = useApi<Data>(url, { keep: true });
+  const working = data?.jobs.some((j) => j.status === "queued" || j.status === "running") ?? false;
+  useApi(url, { pollMs: working ? 5000 : null });
 
-  if (error && !data) return <p style={{ color: "var(--bad)" }}>{error}</p>;
-  if (!data) return <p className="muted">Loading the market…</p>;
+  const set = useCallback((patch: Partial<Filters>) => setFilters((f) => f && { ...f, page: "", ...patch }), []);
+  const fail = useCallback((text: string) => setNotice({ text, bad: true }), []);
+  // Typing waits for a short pause; every other filter applies at once.
+  const typed = useRef(false);
+  useEffect(() => {
+    if (!typed.current) return;
+    const t = setTimeout(() => ((typed.current = false), set({ q: name })), 180);
+    return () => clearTimeout(t);
+  }, [name, set]);
+
+  const watcher = <UrlQuery onChange={readUrl} />;
+  if (!data || !filters)
+    return (
+      <>
+        {watcher}
+        {error ? <ErrorNote>{error}</ErrorNote> : <Skeleton rows={12} />}
+      </>
+    );
+
   const s = data.stats;
   const pages = Math.max(1, Math.ceil(data.total / data.page_size));
-  const businesses = s.companies - s.sole_proprietors;
+  const shareable = toQuery(filters, false);
+  const goTo = (page: number) => toQuery({ ...filters, page: page > 1 ? String(page) : "" });
+  function apply(f: Filters) {
+    typed.current = false;
+    setName(f.q);
+    setFilters(f);
+  }
+
+  async function queue(path: "import" | "websites" | "sizes", body: Record<string, unknown>, done: (d: Record<string, unknown>) => string) {
+    setNotice(null);
+    try {
+      setNotice({ text: done(await send("POST", `/api/market/${path}`, body)) });
+    } catch (e) {
+      fail((e as Error).message);
+    }
+    invalidate("/api/market");
+  }
 
   return (
     <div>
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold">Texas HVAC contractors</h1>
-          <p className="muted mt-1 text-sm">
-            Every current Texas A/C contractor license, grouped into companies and joined to the Comptroller&apos;s franchise-tax registry.
-            {s.last_import ? ` Last import ${new Date(s.last_import).toLocaleString()}.` : " Not imported yet."}
-          </p>
+      {watcher}
+      <PageHeader title="Texas HVAC contractors" sub={<JobLine job={data.jobs[0]} lastImport={s.last_import} />}>
+        {data.can_manage && <ManageMenu stats={s} working={working} queue={queue} />}
+        {s.companies > 0 && (
+          <>
+            <a className="btn" href={`/api/market/export.csv?${shareable}`} title={`Export ${data.total.toLocaleString()} companies`}>
+              <Icon name="download" size={14} />
+              Export
+            </a>
+            {data.total > 0 && (
+              <Link className="btn btn-primary hover:no-underline" style={{ color: "var(--accent-ink)" }} href={`/?market=${encodeURIComponent(shareable)}`} title="Start a run that checks these companies, in this order, against a thesis">
+                Check the top {Math.min(data.total, data.run_cap)}
+              </Link>
+            )}
+          </>
+        )}
+      </PageHeader>
+      {(notice || error) && (
+        <div className="mb-4" role="status">
+          {notice && !notice.bad && !error ? (
+            <p className="rounded-lg px-3 py-2 text-[13px]" style={{ background: "var(--accent-bg)" }}>
+              {notice.text}
+            </p>
+          ) : (
+            <ErrorNote>{error ?? notice!.text}</ErrorNote>
+          )}
         </div>
-        {data.can_manage && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button className="btn" onClick={() => queue("import")} disabled={working}>
+      )}
+
+      {s.companies === 0 ? (
+        <Empty icon="market" title={working ? "The import is running" : "No market data yet"}>
+          {working ? (
+            "Companies appear here when it finishes, usually within 5 minutes. You can leave this page."
+          ) : data.can_manage ? (
+            <>
+              Load every current Texas A/C contractor license. It is free public data and takes a few minutes.
+              <button className="btn btn-primary mx-auto mt-4 !flex" onClick={() => queue("import", {}, () => "Import queued. It takes a few minutes and costs nothing.")}>
+                Import licenses
+              </button>
+            </>
+          ) : (
+            "Ask an admin to import the Texas license data."
+          )}
+        </Empty>
+      ) : (
+        <>
+          <Tabs<Tab> value={tab} onChange={setTab} tabs={[{ key: "companies", label: "Companies", count: data.total }, { key: "changes", label: "Changes" }, { key: "coverage", label: "Coverage" }]} />
+          {tab === "changes" && <Changes onError={fail} />}
+          {tab === "coverage" && (
+            <Coverage
+              s={s}
+              onCounty={(county) => {
+                apply({ ...DEFAULTS, county });
+                setTab("companies");
+              }}
+            />
+          )}
+          {tab === "companies" && (
+            <>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <span className="muted pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2">
+                    <Icon name="search" size={13} />
+                  </span>
+                  <input
+                    aria-label="Search company names"
+                    className="input w-52 !pl-8"
+                    placeholder="Search names"
+                    value={name}
+                    onChange={(e) => {
+                      typed.current = true;
+                      setName(e.target.value);
+                    }}
+                  />
+                </div>
+                <FilterBar f={filters} set={set} counties={s.counties} />
+                {shareable !== toQuery(DEFAULTS) && (
+                  <button className="btn btn-ghost !min-h-7 !px-2" onClick={() => apply(DEFAULTS)}>
+                    Clear
+                  </button>
+                )}
+                <div className="ml-auto flex items-center gap-2">
+                  <Views views={data.views} current={shareable} onPick={(q) => apply(fromQuery(q))} onError={fail} />
+                  <select className="input" aria-label="Sort by" value={filters.sort} onChange={(e) => set({ sort: e.target.value })}>
+                    <option value="licenses">Most licenses</option>
+                    <option value="size">Largest estimate</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto transition-opacity" style={{ opacity: stale ? 0.55 : 1 }} aria-busy={stale}>
+                {data.companies.length === 0 ? (
+                  <Empty icon="search" title="No companies match">
+                    Remove a filter to see more.
+                  </Empty>
+                ) : (
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>Company</th>
+                        <th>Location</th>
+                        <th>Licenses</th>
+                        <th>Formed</th>
+                        <th>Est. revenue</th>
+                        <th>Website</th>
+                        <th>
+                          <span className="sr-only">Pipeline</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.companies.map((c) => (
+                        <tr key={c.id} className="link" onClick={() => router.push(`/companies/${c.id}`)} onPointerEnter={() => prefetch(`/api/companies/${c.id}`)}>
+                          <td className="min-w-[200px]">
+                            <Link href={`/companies/${c.id}`} prefetch={false} className="font-medium" style={{ color: "var(--ink)" }} onClick={(e) => e.stopPropagation()}>
+                              {c.display_name}
+                            </Link>
+                          </td>
+                          <td className="whitespace-nowrap">{[c.hq_city, c.county ? `${titleCase(c.county)} County` : "Out of state"].filter(Boolean).join(", ")}</td>
+                          <td className="whitespace-nowrap">
+                            {c.licenses?.length ?? 0}
+                            {c.classes?.length ? <span className="muted"> class {c.classes.join("/")}</span> : null}
+                          </td>
+                          <td>{c.formed_on ? c.formed_on.slice(0, 4) : <Dash label="Unknown" />}</td>
+                          <td className="whitespace-nowrap">
+                            {c.revenue_low != null && c.revenue_high != null && c.size_confidence !== "low confidence" ? (
+                              <span title={c.size_method === "ppp" ? `From its own PPP loan, ${c.basis_year ?? ""}` : "From a model"}>
+                                {money(c.revenue_low)}–{money(c.revenue_high)}
+                              </span>
+                            ) : (
+                              <Dash label="No estimate" />
+                            )}
+                          </td>
+                          <td>
+                            {c.website_url ? (
+                              <a href={c.website_url} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>
+                                {c.primary_domain}
+                              </a>
+                            ) : (
+                              <Dash label={c.website_checked_at ? "None found" : "Not checked"} />
+                            )}
+                          </td>
+                          <td className="text-right">
+                            <SaveButton companyId={c.id} name={c.display_name} saved={c.saved} onError={fail} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+              {pages > 1 && (
+                <div className="mt-4 flex items-center gap-2 text-[13px]">
+                  <span className="muted mr-auto">
+                    {((data.page - 1) * data.page_size + 1).toLocaleString()}–{Math.min(data.total, data.page * data.page_size).toLocaleString()} of {data.total.toLocaleString()}
+                  </span>
+                  <button className="btn" disabled={data.page <= 1} onClick={() => set({ page: data.page > 2 ? String(data.page - 1) : "" })}>
+                    Previous
+                  </button>
+                  <button
+                    className="btn"
+                    disabled={data.page >= pages}
+                    onPointerEnter={() => data.page < pages && prefetch(`/api/market?${goTo(data.page + 1)}`)}
+                    onClick={() => {
+                      set({ page: String(data.page + 1) });
+                      window.scrollTo(0, 0);
+                    }}
+                  >
+                    Next
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Dash({ label }: { label: string }) {
+  return (
+    <span className="muted" title={label}>
+      <span aria-hidden>—</span>
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+function JobLine({ job, lastImport }: { job?: Job; lastImport: string | null }) {
+  const what = job && (JOB_LABEL[job.kind] ?? job.kind);
+  if (job?.status === "running" || job?.status === "queued")
+    return (
+      <span className="inline-flex items-center gap-2" aria-live="polite">
+        <span className="live h-2 w-2 rounded-full" style={{ background: "var(--accent)" }} />
+        {what} {job.status === "running" ? "is running" : "is waiting to start"}
+      </span>
+    );
+  if (job?.status === "failed") return <span style={{ color: "var(--bad)" }}>{what} failed: {job.last_error ?? "unknown error"}</span>;
+  return <>Every current state license, grouped into companies.{lastImport ? ` Updated ${ago(job?.kind === "market.import_tx_hvac" && job.finished_at ? job.finished_at : lastImport)}.` : ""}</>;
+}
+
+function ManageMenu({ stats: s, working, queue }: { stats: Stats; working: boolean; queue: (p: "import" | "websites" | "sizes", body: Record<string, unknown>, done: (d: Record<string, unknown>) => string) => Promise<void> }) {
+  const [batch, setBatch] = useState(25);
+  return (
+    <Popover
+      align="right"
+      trigger={
+        <>
+          Update data
+          <Icon name="down" size={12} />
+        </>
+      }
+    >
+      {(close) => (
+        <div className="w-72 space-y-4">
+          {working && <p className="muted">Another update is running. Wait for it to finish.</p>}
+          <div>
+            <p className="font-medium">Licenses</p>
+            <p className="muted mb-2 text-xs">Free, about 4 minutes. Also records what changed.</p>
+            <button className="btn" disabled={working} onClick={() => (close(), queue("import", {}, () => "Import queued. It takes a few minutes and costs nothing."))}>
               {s.last_import ? "Refresh licenses" : "Import licenses"}
             </button>
-            <label className="muted flex items-center gap-1 text-sm">
-              Find websites for
-              <select id="website-batch" className="input" value={batch} onChange={(e) => setBatch(Number(e.target.value))}>
+          </div>
+          <div>
+            <p className="font-medium">Websites</p>
+            <p className="muted mb-2 text-xs">One paid search for each company.</p>
+            <div className="flex gap-2">
+              <select className="input" aria-label="How many companies" value={batch} onChange={(e) => setBatch(Number(e.target.value))}>
                 {[10, 25, 50, 100, 200].map((n) => (
                   <option key={n} value={n}>
-                    {n} (≤ ${(n * 0.008).toFixed(2)})
+                    {n}, up to ${(n * 0.008).toFixed(2)}
                   </option>
                 ))}
               </select>
-            </label>
-            <button className="btn btn-primary" onClick={() => queue("websites")} disabled={working || !s.companies}>
-              Find websites
-            </button>
+              <button
+                className="btn"
+                disabled={working || !s.companies}
+                onClick={() => (close(), queue("websites", { limit: batch }, (d) => `Website search queued for ${batch} companies, at most $${Number(d.max_search_usd).toFixed(2)} in search fees.`))}
+              >
+                Find websites
+              </button>
+            </div>
+          </div>
+          <div>
+            <p className="font-medium">Size estimates</p>
+            <p className="muted mb-2 text-xs">{s.with_ppp === 0 ? "Free. Reads about 5 GB of SBA loan files, 20–30 minutes." : "Free, under a minute."}</p>
             <button
               className="btn"
-              onClick={() => queue("sizes", s.with_ppp === 0)}
               disabled={working || !s.companies}
-              title={s.with_ppp === 0 ? "Streams SBA's public PPP loan files (about 5 GB) and keeps the Texas HVAC loans" : "Re-links stored PPP loans and refits the size model"}
+              onClick={() => (close(), queue("sizes", { download: s.with_ppp === 0 }, () => (s.with_ppp === 0 ? "PPP download queued. It takes 20–30 minutes." : "Size estimates queued. They take under a minute.")))}
             >
-              {s.with_ppp === 0 ? "Load PPP size data" : "Recompute sizes"}
+              {s.with_ppp === 0 ? "Load PPP loans" : "Recompute sizes"}
             </button>
           </div>
-        )}
-      </header>
-      {notice && <p className="mt-2 text-sm">{notice}</p>}
-
-      {data.jobs[0] && (
-        <p className="muted mt-2 text-sm" aria-live="polite">
-          {JOB_LABEL[data.jobs[0].kind] ?? data.jobs[0].kind}:{" "}
-          {data.jobs[0].status === "running"
-            ? "running in the background…"
-            : data.jobs[0].status === "queued"
-              ? "waiting to start…"
-              : data.jobs[0].status === "failed"
-                ? `failed (${data.jobs[0].last_error ?? "unknown error"})`
-                : `finished ${data.jobs[0].finished_at ? new Date(data.jobs[0].finished_at).toLocaleString() : ""}`}
-        </p>
-      )}
-
-      {s.companies > 0 && (
-        <div className="panel mt-4 grid gap-x-6 gap-y-2 px-3 py-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
-          <div>
-            <div className="text-lg font-semibold">{s.companies.toLocaleString()}</div>
-            <div className="muted">companies from {s.licenses.toLocaleString()} licenses</div>
-          </div>
-          <div>
-            <div className="text-lg font-semibold">{businesses.toLocaleString()}</div>
-            <div className="muted">trade under a business name ({s.sole_proprietors.toLocaleString()} under the holder&apos;s own name)</div>
-          </div>
-          <div>
-            <div className="text-lg font-semibold">{s.multi_license.toLocaleString()}</div>
-            <div className="muted">hold more than one contractor license</div>
-          </div>
-          <div>
-            <div className="text-lg font-semibold">{pct(s.with_registry, businesses)}</div>
-            <div className="muted">of businesses matched to the state registry</div>
-          </div>
-          <div>
-            <div className="text-lg font-semibold">{s.with_formed_on.toLocaleString()}</div>
-            <div className="muted">with a formation date</div>
-          </div>
-          <div>
-            <div className="text-lg font-semibold">
-              {s.with_website.toLocaleString()} of {s.website_checked.toLocaleString()}
-            </div>
-            <div className="muted">checked so far have a confirmed website</div>
-          </div>
         </div>
       )}
-      {s.companies > 0 && (s.with_ppp > 0 || s.size_model) && (
-        <p className="muted mt-2 text-sm">
-          Size estimates: {s.with_ppp.toLocaleString()} companies from their own PPP loan (payroll in 2019–20)
-          {s.size_model && (
-            <>
-              . A model from license, age and registry signals put {pct(s.size_model.within_50 * s.size_model.n_test, s.size_model.n_test)} of{" "}
-              {s.size_model.n_test} held-back firms within ±50% (guessing the median: {pct(s.size_model.baseline_within_50 * s.size_model.n_test, s.size_model.n_test)}).{" "}
-              {s.size_model.passed
-                ? "It passed the 70% check."
-                : "It failed the 70% check, so it gives no estimates: license count, firm age and entity type do not predict payroll."}
-            </>
-          )}
-        </p>
-      )}
+    </Popover>
+  );
+}
 
-      <div className="mt-4 flex flex-wrap items-end gap-3 text-sm">
-        <label className="block">
-          <span className="muted">Name</span>
-          <input id="f-q" className="input mt-1 block w-56" value={filters.q} onChange={(e) => set("q", e.target.value)} placeholder="Search names" />
-        </label>
-        <label className="block">
-          <span className="muted">County</span>
-          <select id="f-county" className="input mt-1 block" value={filters.county} onChange={(e) => set("county", e.target.value)}>
-            <option value="">All counties</option>
-            {s.counties.map((c) => (
-              <option key={c.county} value={c.county}>
-                {title(c.county)} ({c.n})
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block">
-          <span className="muted">Kind</span>
-          <select id="f-kind" className="input mt-1 block" value={filters.kind} onChange={(e) => set("kind", e.target.value)}>
-            <option value="business">Business names</option>
-            <option value="sole">Holder&apos;s own name</option>
-            <option value="">Everyone</option>
-          </select>
-        </label>
-        <label className="block">
-          <span className="muted">Website</span>
-          <select id="f-website" className="input mt-1 block" value={filters.website} onChange={(e) => set("website", e.target.value)}>
-            <option value="">Any</option>
-            <option value="yes">Confirmed website</option>
-            <option value="no">No website yet</option>
-          </select>
-        </label>
-        <label className="block">
-          <span className="muted">Formed before</span>
-          <input id="f-formed" className="input mt-1 block w-24" inputMode="numeric" placeholder="e.g. 2000" value={filters.formed_before} onChange={(e) => set("formed_before", e.target.value.replace(/\D/g, "").slice(0, 4))} />
-        </label>
-        <fieldset className="block">
-          <legend className="muted">Estimated revenue, $M</legend>
-          <div className="mt-1 flex items-center gap-1">
-            <input id="f-rev-min" aria-label="Minimum estimated revenue in millions" className="input w-16" inputMode="decimal" placeholder="min" value={filters.revenue_min} onChange={(e) => set("revenue_min", e.target.value.replace(/[^\d.]/g, "").slice(0, 6))} />
-            <span className="muted">to</span>
-            <input id="f-rev-max" aria-label="Maximum estimated revenue in millions" className="input w-16" inputMode="decimal" placeholder="max" value={filters.revenue_max} onChange={(e) => set("revenue_max", e.target.value.replace(/[^\d.]/g, "").slice(0, 6))} />
-          </div>
-        </fieldset>
-        <label className="block">
-          <span className="muted">Size basis</span>
-          <select id="f-size" className="input mt-1 block" value={filters.size} onChange={(e) => set("size", e.target.value)}>
-            <option value="">Any</option>
-            <option value="ppp">Own PPP loan</option>
-            <option value="any">Any usable estimate</option>
-          </select>
-        </label>
-        <label className="block">
-          <span className="muted">Sort</span>
-          <select id="f-sort" className="input mt-1 block" value={filters.sort} onChange={(e) => set("sort", e.target.value)}>
-            <option value="licenses">Most licenses</option>
-            <option value="size">Largest estimate</option>
-          </select>
-        </label>
-        <span className="muted ml-auto">{data.total.toLocaleString()} companies</span>
-        {data.total > 0 && (
-          <a
-            className="btn btn-primary"
-            href={`/?market=${encodeURIComponent(new URLSearchParams(Object.entries(filters).filter(([k, v]) => v && k !== "page").map(([k, v]) => [k, String(v)])).toString())}`}
-            title="Start a run that checks these companies, in this order, against a thesis"
-          >
-            Check the top {Math.min(data.total, data.run_cap)}
-          </a>
+/** One dashed pill per filter, filled in once it has a value. */
+function FilterBar({ f, set, counties }: { f: Filters; set: (p: Partial<Filters>) => void; counties: Stats["counties"] }) {
+  const revenue = f.revenue_min && f.revenue_max ? `$${f.revenue_min}M–$${f.revenue_max}M` : f.revenue_min ? `over $${f.revenue_min}M` : f.revenue_max ? `under $${f.revenue_max}M` : "";
+  return (
+    <>
+      <Popover className="pill" on={!!f.county} trigger={<PillLabel name="County" value={f.county && titleCase(f.county)} />}>
+        {(close) => <CountyPicker counties={counties} value={f.county} onPick={(county) => (set({ county }), close())} />}
+      </Popover>
+      <Popover className="pill" on={!!revenue || !!f.size} trigger={<PillLabel name="Est. revenue" value={revenue || (f.size && "has an estimate")} />}>
+        {(close) => <RevenuePicker f={f} onApply={(p) => (set(p), close())} />}
+      </Popover>
+      <Choice name="Name type" value={f.kind} options={{ business: "Business name", sole: "Holder's own name", "": "Everyone" }} onPick={(kind) => set({ kind })} />
+      <Choice name="Website" value={f.website} options={{ "": "Any", yes: "Confirmed", no: "None yet" }} onPick={(website) => set({ website })} />
+      <Popover className="pill" on={!!f.formed_before} trigger={<PillLabel name="Formed before" value={f.formed_before} />}>
+        {(close) => <YearPicker value={f.formed_before} onApply={(formed_before) => (set({ formed_before }), close())} />}
+      </Popover>
+    </>
+  );
+}
+
+function PillLabel({ name, value }: { name: string; value?: string }) {
+  return (
+    <>
+      {!value && <Icon name="plus" size={11} />}
+      {name}
+      {value && <span className="font-semibold">{value}</span>}
+    </>
+  );
+}
+
+function Choice({ name, value, options, onPick }: { name: string; value: string; options: Record<string, string>; onPick: (v: string) => void }) {
+  return (
+    <Popover className="pill" on={!!value} trigger={<PillLabel name={name} value={value ? options[value].toLowerCase() : ""} />}>
+      {(close) => (
+        <div className="-m-1.5 min-w-40">
+          {Object.entries(options).map(([k, label]) => (
+            <Option key={k} on={k === value} onClick={() => (onPick(k), close())}>
+              {label}
+            </Option>
+          ))}
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+function Option({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--hover)]" aria-pressed={on} onClick={onClick}>
+      {children}
+      {on && (
+        <span className="ml-auto" style={{ color: "var(--accent)" }}>
+          <Icon name="check" size={13} />
+        </span>
+      )}
+    </button>
+  );
+}
+
+function CountyPicker({ counties, value, onPick }: { counties: Stats["counties"]; value: string; onPick: (c: string) => void }) {
+  const [q, setQ] = useState("");
+  const shown = counties.filter((c) => c.county.includes(q.trim().toUpperCase()));
+  return (
+    <div className="w-60">
+      <input autoFocus className="input mb-2 w-full" placeholder="Find a county" aria-label="Find a county" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && shown[0] && onPick(shown[0].county)} />
+      <div className="-mx-1.5 max-h-64 overflow-y-auto">
+        {value && (
+          <Option on={false} onClick={() => onPick("")}>
+            All counties
+          </Option>
         )}
+        {shown.map((c) => (
+          <Option key={c.county} on={c.county === value} onClick={() => onPick(c.county)}>
+            <span className="flex-1">{titleCase(c.county)}</span>
+            <span className="muted">{c.n.toLocaleString()}</span>
+          </Option>
+        ))}
+        {shown.length === 0 && <p className="muted px-2 py-1.5">No county by that name.</p>}
       </div>
+    </div>
+  );
+}
 
-      {s.companies === 0 ? (
-        <div className="panel mt-4 p-4 text-sm">
-          <p className="font-medium">{working ? "The import is running." : "No market data yet."}</p>
-          <p className="muted mt-1">
-            {working
-              ? "Companies appear here when it finishes, usually within 5 minutes. You can leave this page."
-              : data.can_manage
-                ? "Use Import licenses to load every current Texas A/C contractor license. It is free public data and takes a few minutes."
-                : "Ask an admin to import the Texas license data."}
+function RevenuePicker({ f, onApply }: { f: Filters; onApply: (p: Partial<Filters>) => void }) {
+  const [min, setMin] = useState(f.revenue_min);
+  const [max, setMax] = useState(f.revenue_max);
+  const [only, setOnly] = useState(!!f.size);
+  const clean = (v: string) => v.replace(/[^\d.]/g, "").slice(0, 6);
+  return (
+    <form
+      className="w-60 space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onApply({ revenue_min: min, revenue_max: max, size: only ? "any" : "" });
+      }}
+    >
+      <div className="flex items-center gap-2">
+        <input autoFocus className="input w-20" inputMode="decimal" placeholder="Min" aria-label="Minimum estimated revenue in millions" value={min} onChange={(e) => setMin(clean(e.target.value))} />
+        <span className="muted">to</span>
+        <input className="input w-20" inputMode="decimal" placeholder="Max" aria-label="Maximum estimated revenue in millions" value={max} onChange={(e) => setMax(clean(e.target.value))} />
+        <span className="muted">$M</span>
+      </div>
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} />
+        Only companies with an estimate
+      </label>
+      <button className="btn btn-primary w-full">Apply</button>
+    </form>
+  );
+}
+
+function YearPicker({ value, onApply }: { value: string; onApply: (v: string) => void }) {
+  const [year, setYear] = useState(value);
+  return (
+    <form className="flex gap-2" onSubmit={(e) => (e.preventDefault(), onApply(/^(1[89]|20)\d\d$/.test(year) ? year : ""))}>
+      <input autoFocus className="input w-24" inputMode="numeric" placeholder="2000" aria-label="Formed before year" value={year} onChange={(e) => setYear(e.target.value.replace(/\D/g, "").slice(0, 4))} />
+      <button className="btn btn-primary">Apply</button>
+    </form>
+  );
+}
+
+function Views({ views, current, onPick, onError }: { views: View[]; current: string; onPick: (q: string) => void; onError: (m: string) => void }) {
+  const [name, setName] = useState("");
+  const active = views.find((v) => v.query === current);
+  async function change(fn: () => Promise<unknown>) {
+    try {
+      await fn();
+    } catch (e) {
+      onError((e as Error).message);
+    }
+    invalidate("/api/market");
+  }
+  return (
+    <Popover
+      align="right"
+      trigger={
+        <>
+          {active ? active.name : "Saved views"}
+          <Icon name="down" size={12} />
+        </>
+      }
+    >
+      {(close) => (
+        <div className="w-60">
+          <div className="-mx-1.5 max-h-60 overflow-y-auto">
+            {views.length === 0 && <p className="muted px-2 pb-2">Save a filter to reach it again in one click. Your team sees it too.</p>}
+            {views.map((v) => (
+              <div key={v.id} className="flex items-center">
+                <Option on={v === active} onClick={() => (onPick(v.query), close())}>
+                  <span className="truncate">{v.name}</span>
+                </Option>
+                <button className="icon-btn shrink-0" aria-label={`Delete view ${v.name}`} onClick={() => change(() => send("DELETE", `/api/market/views/${v.id}`))}>
+                  <Icon name="x" size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+          {!active && (
+            <form
+              className="rule mt-2 flex gap-2 border-t pt-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!name.trim()) return;
+                close();
+                setName("");
+                change(() => send("POST", "/api/market/views", { name, query: current }));
+              }}
+            >
+              <input className="input min-w-0 flex-1" placeholder="Name this view" aria-label="Name this view" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
+              <button className="btn" disabled={!name.trim()}>
+                Save
+              </button>
+            </form>
+          )}
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+function Changes({ onError }: { onError: (m: string) => void }) {
+  const { data, error } = useApi<{ changes: Change[] }>("/api/market/changes");
+  if (!data) return error ? <ErrorNote>{error}</ErrorNote> : <Skeleton />;
+  if (!data.changes.length)
+    return (
+      <Empty icon="note" title="No changes recorded yet">
+        Each license refresh is compared with the one before. New firms, lapsed licenses, and licenses that move to another company show up here.
+      </Empty>
+    );
+  return (
+    <div className="overflow-x-auto">
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Company</th>
+            <th>What changed</th>
+            <th>County</th>
+            <th>Found</th>
+            <th>
+              <span className="sr-only">Pipeline</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.changes.map((c) => (
+            <tr key={c.id}>
+              <td className="min-w-[170px]">
+                <Link href={`/companies/${c.company_id}`} prefetch={false} className="font-medium" style={{ color: "var(--ink)" }}>
+                  {c.display_name}
+                </Link>
+              </td>
+              <td className="min-w-[220px]">{describeEvent(c.kind, c.data)}</td>
+              <td className="muted">{c.county ? titleCase(c.county) : "Out of state"}</td>
+              <td className="muted whitespace-nowrap">{ago(c.detected_at)}</td>
+              <td className="text-right">
+                <SaveButton companyId={c.company_id} name={c.display_name} saved={c.saved} onError={onError} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Coverage({ s, onCounty }: { s: Stats; onCounty: (c: string) => void }) {
+  const businesses = s.companies - s.sole_proprietors;
+  const top = s.counties.slice(0, 15);
+  const facts: Array<[string, string]> = [
+    [s.companies.toLocaleString(), `companies, from ${s.licenses.toLocaleString()} licenses`],
+    [businesses.toLocaleString(), "use a business name rather than the license holder's own"],
+    [pct(s.with_registry, businesses), "of those are matched to the state's business registry"],
+    [s.multi_license.toLocaleString(), "hold more than one license"],
+    [s.with_ppp.toLocaleString(), "have a size estimate from their own PPP loan"],
+    [`${s.with_website.toLocaleString()} of ${s.website_checked.toLocaleString()}`, "checked so far have a confirmed website"],
+  ];
+  return (
+    <div className="grid gap-x-16 gap-y-10 lg:grid-cols-2">
+      <section>
+        <h2 className="mb-2">What the data covers</h2>
+        <dl>
+          {facts.map(([n, label]) => (
+            <div key={label} className="rule flex items-baseline gap-4 border-b py-2.5">
+              <dt className="muted order-2 text-[13px]">{label}</dt>
+              <dd className="w-28 shrink-0 text-lg font-semibold">{n}</dd>
+            </div>
+          ))}
+        </dl>
+        {s.size_model && (
+          <p className="muted mt-4 text-[13px]">
+            We also tested whether license count, age and entity type can predict size. The model put {pct(s.size_model.within_50, 1)} of {s.size_model.n_test} test companies within ±50%, against {pct(s.size_model.baseline_within_50, 1)} for
+            guessing the middle value. {s.size_model.passed ? "It passed the 70% bar, so its estimates are shown." : "It missed the 70% bar, so its estimates are not shown."}
           </p>
-        </div>
-      ) : (
-        <div className="panel mt-3 overflow-x-auto">
-          <table className="w-full text-sm" style={{ fontVariantNumeric: "tabular-nums" }}>
-            <thead className="muted text-left text-xs">
-              <tr>
-                <th className="px-3 py-1.5 font-medium">Company</th>
-                <th className="px-3 py-1.5 font-medium">Where</th>
-                <th className="px-3 py-1.5 font-medium">Licenses</th>
-                <th className="px-3 py-1.5 font-medium">Formed</th>
-                <th className="px-3 py-1.5 font-medium">Est. revenue</th>
-                <th className="px-3 py-1.5 font-medium">Website</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.companies.map((c) => (
-                <Fragment key={c.id}>
-                  <tr className="border-t rule cursor-pointer align-top" onClick={() => setOpen(open === c.id ? null : c.id)}>
-                    <td className="px-3 py-2">
-                      <button className="text-left font-medium" aria-expanded={open === c.id}>
-                        {c.display_name}
-                      </button>
-                      {c.entity_type && <span className="muted ml-2 text-xs">{ENTITY[c.entity_type] ?? c.entity_type}</span>}
-                    </td>
-                    <td className="px-3 py-2">{[c.hq_city, c.county ? `${title(c.county)} County` : "Out of state"].filter(Boolean).join(", ")}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      {c.licenses?.length ?? 0}
-                      {c.classes?.length ? <span className="muted"> · class {c.classes.join("/")}</span> : null}
-                    </td>
-                    <td className="px-3 py-2 whitespace-nowrap">{c.formed_on ? c.formed_on.slice(0, 4) : <span className="muted">Unknown</span>}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      {c.revenue_low != null && c.revenue_high != null ? (
-                        <span className={c.size_confidence === "low confidence" ? "muted" : undefined}>
-                          {money(c.revenue_low)}–{money(c.revenue_high)}
-                          <span className="muted text-xs">
-                            {" "}
-                            {c.size_method === "ppp" ? `PPP ${c.basis_year ?? ""}` : c.size_confidence === "low confidence" ? "weak model" : "model"}
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="muted">None</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      {c.website_url ? (
-                        <a href={c.website_url} target="_blank" rel="noreferrer noopener" onClick={(e) => e.stopPropagation()}>
-                          {c.primary_domain}
-                        </a>
-                      ) : c.website_checked_at ? (
-                        <span className="muted">None found</span>
-                      ) : (
-                        <span className="muted">Not checked</span>
-                      )}
-                    </td>
-                  </tr>
-                  {open === c.id && (
-                    <tr className="align-top">
-                      <td colSpan={6} className="px-3 pb-3 text-sm">
-                        <dl className="grid gap-x-6 gap-y-1 sm:grid-cols-[max-content_1fr]">
-                          <dt className="muted">License holders</dt>
-                          <dd>{(c.holders ?? []).map(holderName).join(", ") || "Not listed"}</dd>
-                          <dt className="muted">License numbers</dt>
-                          <dd>{(c.licenses ?? []).join(", ")}</dd>
-                          {c.zip && (
-                            <>
-                              <dt className="muted">Registry address</dt>
-                              <dd>{[c.hq_city, c.zip].filter(Boolean).join(" ")}</dd>
-                            </>
-                          )}
-                          {c.formed_on && (
-                            <>
-                              <dt className="muted">Formed</dt>
-                              <dd>{c.formed_on.slice(0, 10)} (Texas Secretary of State charter date)</dd>
-                            </>
-                          )}
-                          {c.naics && (
-                            <>
-                              <dt className="muted">Industry code</dt>
-                              <dd>NAICS {c.naics}</dd>
-                            </>
-                          )}
-                          {c.website_basis && (
-                            <>
-                              <dt className="muted">Website check</dt>
-                              <dd>{c.website_basis}</dd>
-                            </>
-                          )}
-                          {c.size_detail && c.revenue_low != null && c.revenue_high != null && (
-                            <>
-                              <dt className="muted">Size estimate</dt>
-                              <dd>
-                                {money(c.revenue_low)}–{money(c.revenue_high)} revenue
-                                {c.employees ? `, ${c.employees} jobs reported` : ""}. {c.size_detail.caution}
-                                <span className="muted block">{c.size_detail.formula}.</span>
-                                {c.size_detail.loan && (
-                                  <span className="muted block">
-                                    SBA loan {c.size_detail.loan.number}, {c.size_detail.loan.draw} draw, approved {c.size_detail.loan.approved}, to {c.size_detail.loan.borrower} ({c.size_detail.loan.address}), NAICS{" "}
-                                    {c.size_detail.loan.naics}
-                                    {c.size_detail.other_loans ? `; ${c.size_detail.other_loans} other loan${c.size_detail.other_loans > 1 ? "s" : ""} on file` : ""}.
-                                  </span>
-                                )}
-                                {c.size_detail.cross_check && <span className="muted block">Check: {c.size_detail.cross_check}.</span>}
-                                {c.size_detail.check && <span className="muted block">Model check: {c.size_detail.check}.</span>}
-                                {!!c.size_detail.flags?.length && <span className="block">Note: {c.size_detail.flags.join("; ")}.</span>}
-                                <a className="block text-xs" href={c.size_detail.benchmark.source_url} target="_blank" rel="noreferrer noopener">
-                                  Industry ratios: {c.size_detail.benchmark.source}
-                                </a>
-                              </dd>
-                            </>
-                          )}
-                        </dl>
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {pages > 1 && (
-        <div className="mt-3 flex items-center gap-3 text-sm">
-          <button className="btn" disabled={data.page <= 1} onClick={() => set("page", data.page - 1)}>
-            Previous
-          </button>
-          <span className="muted">
-            Page {data.page} of {pages}
-          </span>
-          <button className="btn" disabled={data.page >= pages} onClick={() => set("page", data.page + 1)}>
-            Next
-          </button>
-        </div>
-      )}
+        )}
+      </section>
+      <section>
+        <h2 className="mb-2">Companies by county</h2>
+        <ul className="space-y-0.5 text-[13px]">
+          {top.map((c) => (
+            <li key={c.county}>
+              <button className="grid w-full grid-cols-[110px_1fr_48px] items-center gap-3 rounded-md px-1.5 py-1 text-left hover:bg-[var(--hover)]" onClick={() => onCounty(c.county)} title={`Show companies in ${titleCase(c.county)} County`}>
+                <span className="truncate">{titleCase(c.county)}</span>
+                <span className="block h-2 rounded-r" style={{ width: `${(c.n / top[0].n) * 100}%`, background: "var(--accent)" }} />
+                <span className="muted text-right">{c.n.toLocaleString()}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {s.counties.length > top.length && <p className="muted mt-2 px-1.5 text-xs">The largest {top.length} of {s.counties.length} counties.</p>}
+      </section>
     </div>
   );
 }

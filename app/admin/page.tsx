@@ -1,10 +1,14 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useState } from "react";
+import { invalidate, send, useApi } from "../api-client";
+import { ago, Empty, ErrorNote, PageHeader, Popover, Skeleton, Tabs } from "../ui";
 
 type User = { id: string; email: string; name: string; role: "admin" | "member"; disabled: boolean; created_at: string; last_login_at: string | null };
 type AuditRow = { id: string; action: string; target_type: string | null; target_id: string | null; detail: Record<string, unknown>; created_at: string; email: string | null };
 type Queue = { queued: number; running: number; done_24h: number; failed_24h: number; worker_last_seen_s: number | null; live_workers: number };
 type FailedJob = { id: string; kind: string; run_id: string | null; attempts: number; last_error: string | null; finished_at: string | null };
+type Tab = "users" | "activity" | "work";
 
 const ACTION_LABEL: Record<string, string> = {
   "auth.login": "Signed in",
@@ -16,224 +20,274 @@ const ACTION_LABEL: Record<string, string> = {
   "run.create": "Started a run",
   "run.continue": "Queued more work",
   "run.stop": "Stopped a run",
-  "shortlist.add": "Saved to shortlist",
-  "shortlist.remove": "Removed from shortlist",
+  "shortlist.add": "Added to the pipeline",
+  "shortlist.update": "Changed a pipeline company",
+  "shortlist.remove": "Removed from the pipeline",
+  "note.add": "Added a note",
+  "note.delete": "Deleted a note",
+  "view.save": "Saved a Market view",
+  "view.delete": "Deleted a Market view",
   "export.run_csv": "Exported a run",
-  "export.shortlist_csv": "Exported the shortlist",
+  "export.shortlist_csv": "Exported the pipeline",
+  "export.market_csv": "Exported the Market",
 };
 
-function fmt(d: string | null) {
-  return d ? new Date(d).toLocaleString() : "Never";
+function When({ at }: { at: string | null }) {
+  return at ? (
+    <time dateTime={at} title={new Date(at).toLocaleString()}>
+      {ago(at)}
+    </time>
+  ) : (
+    <>Never</>
+  );
 }
 
 function detailText(a: AuditRow): string {
-  const d = a.detail ?? {};
-  const bits = Object.entries(d)
+  return Object.entries(a.detail ?? {})
     .filter(([, v]) => v !== undefined && v !== null && v !== "")
-    .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`);
-  return bits.join(", ");
+    .map(([k, v]) => `${k.replace(/_/g, " ")}: ${typeof v === "string" ? v : JSON.stringify(v)}`)
+    .join(", ");
 }
 
 export default function AdminPage() {
-  const [users, setUsers] = useState<User[] | null>(null);
-  const [audit, setAudit] = useState<AuditRow[]>([]);
-  const [queue, setQueue] = useState<Queue | null>(null);
-  const [failed, setFailed] = useState<FailedJob[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({ email: "", name: "", role: "member", password: "" });
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const { data: people, error, status } = useApi<{ users: User[] }>("/api/users");
+  const { data: log, error: logError } = useApi<{ audit: AuditRow[]; queue: Queue; failed_jobs: FailedJob[] }>("/api/audit");
+  const [tab, setTab] = useState<Tab>("users");
+  const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
 
-  const load = useCallback(async () => {
-    const [u, a] = await Promise.all([fetch("/api/users"), fetch("/api/audit")]);
-    if (u.status === 401) return (window.location.href = "/login");
-    if (u.status === 403) return setError("Only admins can open this page.");
-    if (!u.ok || !a.ok) return setError("Could not load admin data.");
-    setUsers((await u.json()).users);
-    const d = await a.json();
-    setAudit(d.audit);
-    setQueue(d.queue);
-    setFailed(d.failed_jobs);
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function addUser(e: React.FormEvent) {
-    e.preventDefault();
-    setSaving(true);
-    setNotice(null);
-    const r = await fetch("/api/users", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(form) });
-    const d = await r.json().catch(() => ({}));
-    setSaving(false);
-    if (!r.ok) return setNotice(d.error ?? "Could not add the user.");
-    setNotice(`Added ${d.user.email}. Share the password with them directly.`);
-    setForm({ email: "", name: "", role: "member", password: "" });
-    load();
-  }
+  if (status === 403) return <ErrorNote>Only admins can open this page.</ErrorNote>;
+  if (error && !people) return <ErrorNote>{error}</ErrorNote>;
+  const users = people?.users;
+  const queue = log?.queue;
 
   async function patch(u: User, body: Partial<Pick<User, "role" | "disabled">>) {
     setNotice(null);
-    const r = await fetch(`/api/users/${encodeURIComponent(u.id)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) setNotice(d.error ?? "Could not change the user.");
-    load();
+    try {
+      await send("PATCH", `/api/users/${encodeURIComponent(u.id)}`, body);
+    } catch (e) {
+      setNotice({ text: (e as Error).message, bad: true });
+    }
+    invalidate("/api/users", "/api/audit");
   }
 
-  if (error) return <p style={{ color: "var(--bad)" }}>{error}</p>;
-  if (!users) return <p className="muted">Loading…</p>;
-
-  const workerLine =
-    queue == null
-      ? ""
-      : queue.live_workers > 0
-        ? `Worker running (last check-in ${queue.worker_last_seen_s}s ago)`
-        : queue.worker_last_seen_s == null
-          ? "No worker has checked in yet"
-          : `No worker has checked in for ${Math.round(queue.worker_last_seen_s / 60)} min`;
-
   return (
-    <div className="space-y-8">
-      <h1 className="text-xl font-semibold">Admin</h1>
+    <div>
+      <PageHeader title="Admin">
+        <Popover align="right" className="btn btn-primary" trigger="Add user">
+          {(close) => (
+            <AddUser
+              onAdded={(email) => {
+                close();
+                setNotice({ text: `Added ${email}. Share the password with them directly.` });
+                invalidate("/api/users", "/api/audit");
+              }}
+            />
+          )}
+        </Popover>
+      </PageHeader>
+      {(notice || logError) && (
+        <div className="mb-4" role="status">
+          {notice && !notice.bad ? (
+            <p className="rounded-lg px-3 py-2 text-[13px]" style={{ background: "var(--accent-bg)" }}>
+              {notice.text}
+            </p>
+          ) : (
+            <ErrorNote>{notice?.text ?? logError}</ErrorNote>
+          )}
+        </div>
+      )}
+      {queue && queue.live_workers === 0 && queue.queued > 0 && (
+        <div className="mb-4">
+          <ErrorNote>
+            {queue.queued} {queue.queued === 1 ? "job is" : "jobs are"} waiting and no worker is running. Start one with <code>npm run worker</code>.
+          </ErrorNote>
+        </div>
+      )}
+      <Tabs<Tab>
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { key: "users", label: "Users", count: users?.length },
+          { key: "activity", label: "Activity" },
+          { key: "work", label: "Background work", count: queue?.failed_24h ? queue.failed_24h : undefined },
+        ]}
+      />
 
-      <section>
-        <h2 className="font-semibold">Background work</h2>
-        {queue && (
-          <div className="panel mt-2 flex flex-wrap gap-x-6 gap-y-1 px-3 py-2 text-sm">
-            <span style={queue.live_workers === 0 && queue.queued > 0 ? { color: "var(--bad)" } : undefined}>{workerLine}</span>
-            <span>{queue.queued} waiting</span>
-            <span>{queue.running} running</span>
-            <span>{queue.done_24h} finished in the last day</span>
-            <span style={queue.failed_24h ? { color: "var(--bad)" } : undefined}>{queue.failed_24h} failed in the last day</span>
-          </div>
-        )}
-        {failed.length > 0 && (
-          <div className="panel mt-2 overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="muted text-left text-xs">
+      {tab === "users" &&
+        (!users ? (
+          <Skeleton />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table">
+              <thead>
                 <tr>
-                  <th className="px-3 py-1.5 font-medium">Failed job</th>
-                  <th className="px-3 py-1.5 font-medium">Run</th>
-                  <th className="px-3 py-1.5 font-medium">Tries</th>
-                  <th className="px-3 py-1.5 font-medium">Error</th>
-                  <th className="px-3 py-1.5 font-medium">When</th>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Last sign-in</th>
+                  <th>
+                    <span className="sr-only">Access</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
-                {failed.map((j) => (
-                  <tr key={j.id} className="border-t rule align-top">
-                    <td className="px-3 py-2">{j.kind}</td>
-                    <td className="px-3 py-2">{j.run_id ? <a href={`/runs/${j.run_id}`}>Open run</a> : ""}</td>
-                    <td className="px-3 py-2">{j.attempts}</td>
-                    <td className="px-3 py-2">{j.last_error}</td>
-                    <td className="px-3 py-2 whitespace-nowrap">{fmt(j.finished_at)}</td>
+                {users.map((u) => (
+                  <tr key={u.id}>
+                    <td>
+                      <span className="font-medium">{u.name || u.email}</span> {u.disabled && <span className="badge badge-off ml-1">Access off</span>}
+                      {u.name && <div className="muted text-xs">{u.email}</div>}
+                    </td>
+                    <td>
+                      <select className="input" value={u.role} onChange={(e) => patch(u, { role: e.target.value as User["role"] })} aria-label={`Role for ${u.email}`}>
+                        <option value="member">Member</option>
+                        <option value="admin">Admin</option>
+                      </select>
+                    </td>
+                    <td className="muted whitespace-nowrap">
+                      <When at={u.last_login_at} />
+                    </td>
+                    <td className="text-right">
+                      <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
+                        {u.disabled ? "Turn access back on" : "Turn off access"}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        )}
-      </section>
+        ))}
 
-      <section>
-        <h2 className="font-semibold">Users</h2>
-        <div className="panel mt-2 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="muted text-left text-xs">
-              <tr>
-                <th className="px-3 py-1.5 font-medium">Email</th>
-                <th className="px-3 py-1.5 font-medium">Name</th>
-                <th className="px-3 py-1.5 font-medium">Role</th>
-                <th className="px-3 py-1.5 font-medium">Last sign-in</th>
-                <th className="px-3 py-1.5 font-medium">Access</th>
-              </tr>
-            </thead>
-            <tbody>
-              {users.map((u) => (
-                <tr key={u.id} className="border-t rule align-top">
-                  <td className="px-3 py-2">{u.email}</td>
-                  <td className="px-3 py-2">{u.name}</td>
-                  <td className="px-3 py-2">
-                    <select id={`role-${u.id}`} className="input" value={u.role} onChange={(e) => patch(u, { role: e.target.value as User["role"] })} aria-label={`Role for ${u.email}`}>
-                      <option value="member">Member</option>
-                      <option value="admin">Admin</option>
-                    </select>
-                  </td>
-                  <td className="px-3 py-2 whitespace-nowrap">{fmt(u.last_login_at)}</td>
-                  <td className="px-3 py-2">
-                    <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
-                      {u.disabled ? "Turn access back on" : "Turn off access"}
-                    </button>
-                    {u.disabled && <span className="muted ml-2">Access off</span>}
-                  </td>
+      {tab === "activity" &&
+        (!log ? (
+          <Skeleton />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>What</th>
+                  <th>Who</th>
+                  <th>Details</th>
+                  <th className="text-right">When</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {log.audit.map((a) => (
+                  <tr key={a.id}>
+                    <td className="whitespace-nowrap">
+                      {a.target_type === "run" && a.target_id ? <Link href={`/runs/${a.target_id}`}>{ACTION_LABEL[a.action] ?? a.action}</Link> : ACTION_LABEL[a.action] ?? a.action}
+                    </td>
+                    <td>{a.email ?? "Unknown"}</td>
+                    <td className="muted break-words">{detailText(a)}</td>
+                    <td className="muted whitespace-nowrap text-right">
+                      <When at={a.created_at} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="muted mt-3 text-xs">The latest 200 actions.</p>
+          </div>
+        ))}
 
-        <form className="panel mt-3 grid gap-3 p-3 text-sm sm:grid-cols-[1fr_1fr_auto_1fr_auto] sm:items-end" onSubmit={addUser}>
-          <label className="block">
-            <span className="muted">Email</span>
-            <input id="new-email" className="input mt-1 w-full" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
-          </label>
-          <label className="block">
-            <span className="muted">Name</span>
-            <input id="new-name" className="input mt-1 w-full" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </label>
-          <label className="block">
-            <span className="muted">Role</span>
-            <select id="new-role" className="input mt-1 w-full" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-              <option value="member">Member</option>
-              <option value="admin">Admin</option>
-            </select>
-          </label>
-          <label className="block">
-            <span className="muted">Starting password (12+ characters)</span>
-            <input id="new-password" className="input mt-1 w-full" type="password" autoComplete="new-password" required minLength={12} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          </label>
-          <button className="btn btn-primary" disabled={saving}>
-            {saving ? "Adding…" : "Add user"}
-          </button>
-        </form>
-        {notice && <p className="mt-2 text-sm">{notice}</p>}
-      </section>
-
-      <section>
-        <h2 className="font-semibold">Activity</h2>
-        <p className="muted text-sm">The latest 200 actions: sign-ins, runs, shortlist changes, exports and account changes.</p>
-        <div className="panel mt-2 overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="muted text-left text-xs">
-              <tr>
-                <th className="px-3 py-1.5 font-medium">When</th>
-                <th className="px-3 py-1.5 font-medium">Who</th>
-                <th className="px-3 py-1.5 font-medium">What</th>
-                <th className="px-3 py-1.5 font-medium">Details</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audit.map((a) => (
-                <tr key={a.id} className="border-t rule align-top">
-                  <td className="px-3 py-2 whitespace-nowrap">{fmt(a.created_at)}</td>
-                  <td className="px-3 py-2">{a.email ?? "Unknown"}</td>
-                  <td className="px-3 py-2">
-                    {ACTION_LABEL[a.action] ?? a.action}
-                    {a.target_type === "run" && a.target_id ? (
-                      <>
-                        {" "}
-                        <a href={`/runs/${a.target_id}`}>Open run</a>
-                      </>
-                    ) : null}
-                  </td>
-                  <td className="muted px-3 py-2">{detailText(a)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      {tab === "work" &&
+        (!log || !queue ? (
+          <Skeleton />
+        ) : (
+          <>
+            <p className="mb-5 flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px]">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full" style={{ background: queue.live_workers > 0 ? "var(--ok)" : "var(--rule-strong)" }} />
+                {queue.live_workers > 0
+                  ? `Worker running, last check-in ${queue.worker_last_seen_s}s ago`
+                  : queue.worker_last_seen_s == null
+                    ? "No worker has checked in yet"
+                    : `No worker has checked in for ${Math.round(queue.worker_last_seen_s / 60)} min`}
+              </span>
+              <span className="muted">{queue.queued} waiting</span>
+              <span className="muted">{queue.running} running</span>
+              <span className="muted">{queue.done_24h} finished in the last day</span>
+              <span className={queue.failed_24h ? undefined : "muted"} style={queue.failed_24h ? { color: "var(--bad)" } : undefined}>
+                {queue.failed_24h} failed in the last day
+              </span>
+            </p>
+            {log.failed_jobs.length === 0 ? (
+              <Empty icon="check" title="No failed jobs" />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Failed job</th>
+                      <th>Error</th>
+                      <th>Tries</th>
+                      <th className="text-right">When</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {log.failed_jobs.map((j) => (
+                      <tr key={j.id}>
+                        <td className="whitespace-nowrap">{j.run_id ? <Link href={`/runs/${j.run_id}`}>{j.kind}</Link> : j.kind}</td>
+                        <td className="break-words">{j.last_error}</td>
+                        <td>{j.attempts}</td>
+                        <td className="muted whitespace-nowrap text-right">
+                          <When at={j.finished_at} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        ))}
     </div>
+  );
+}
+
+function AddUser({ onAdded }: { onAdded: (email: string) => void }) {
+  const [form, setForm] = useState({ email: "", name: "", role: "member", password: "" });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = (k: keyof typeof form) => ({ value: form[k], onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [k]: e.target.value }) });
+  return (
+    <form
+      className="w-72 max-w-full space-y-3"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setSaving(true);
+        setError(null);
+        try {
+          onAdded((await send<{ user: User }>("POST", "/api/users", form)).user.email);
+        } catch (err) {
+          setError((err as Error).message);
+          setSaving(false);
+        }
+      }}
+    >
+      <label className="block">
+        Email
+        <input id="new-email" className="input mt-1 w-full" type="email" required autoFocus {...field("email")} />
+      </label>
+      <label className="block">
+        Name
+        <input id="new-name" className="input mt-1 w-full" {...field("name")} />
+      </label>
+      <label className="block">
+        Role
+        <select id="new-role" className="input mt-1 w-full" {...field("role")}>
+          <option value="member">Member</option>
+          <option value="admin">Admin</option>
+        </select>
+      </label>
+      <label className="block">
+        Starting password
+        <input id="new-password" className="input mt-1 w-full" type="password" autoComplete="new-password" required minLength={12} placeholder="At least 12 characters" {...field("password")} />
+      </label>
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <button className="btn btn-primary w-full" disabled={saving}>
+        {saving ? "Adding…" : "Add user"}
+      </button>
+    </form>
   );
 }

@@ -1,6 +1,23 @@
-# Deal Discovery
+# Legolas
 
 Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". The app finds companies on the web, keeps the page text it read, checks every claim against that text in code, and ranks companies with a points breakdown that shows what is known, what is modeled and what is missing.
+
+![A finished run: companies grouped by how well their evidence fits, each with its figure, score and next step](docs/run.png)
+
+*Screenshots use the labeled demo data from `npm run seed-demo` and made-up license records.*
+
+## What's in the app
+
+- **New search** (`/`): describe what you want to buy, check the criteria that were read from it, then start. **Reuse** on any run starts a new one from the same criteria without paying to read the thesis again.
+- **Run** (`/runs/<id>`): results fill in as each company is checked, beside a live activity log and the cost so far. Click a company for its evidence; `j` and `k` move to the next and previous one, `Esc` closes.
+- **Market** (`/market`): every licensed Texas HVAC contractor, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
+- **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
+- **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner.
+- **⌘K / Ctrl+K**: jump to any company, run or page, or start a search from what you typed.
+
+Light and dark themes follow the system unless you pick one at the bottom of the sidebar. The product name is one constant in `lib/brand.ts`.
+
+![The pipeline board](docs/pipeline.png)
 
 ## Setup
 
@@ -38,7 +55,7 @@ Two offline benchmarks, with made-up data and no network: `npm run bench:market`
 
 The first sign-in creates the first admin (see `APP_PASSWORD`). Admins add teammates on the **Admin** page with a starting password of 12+ characters, set each person's role (Admin or Member) and can turn anyone's access off. A turned-off account is locked out on its next request, even with an open session. The app never lets you remove the last active admin. Sign-in allows 10 tries per email per 15 minutes on each web process. Passwords are stored as salted scrypt hashes.
 
-The Admin page also shows the activity log: sign-ins (including failed ones), runs started, stopped and continued, shortlist changes, exports and account changes, with who did each and when.
+The Admin page also shows the activity log: sign-ins (including failed ones), runs started, stopped and continued, pipeline changes, notes, saved views, exports and account changes, with who did each and when.
 
 ## How a run works
 
@@ -47,7 +64,7 @@ The Admin page also shows the activity log: sign-ins (including failed ones), ru
 3. **Continue (next 3)**: for each company the **code** fetches the homepage and one about or contact page linked from it, runs one Tavily search for `"<name>" revenue OR EBITDA OR acquired`, and fetches the first result that names the company. If a site blocks the fetcher or returns almost no text, Tavily extract is tried for that URL. Every page's text is stored. gpt-oss-120b then reads the stored text (12,000 characters per page) and returns facts, each with a page id and a verbatim quote.
 4. **Verify, dedupe and score** run in plain TypeScript. The model never produces a score, group or label.
 
-Runs happen in the background. Starting a run or pressing Continue puts a job in the `jobs` table and returns at once; a worker claims it, does one bounded batch, and queues the next batch until no companies are left, a limit stops the run, or someone presses **Stop after this batch**. Closing the browser doesn't stop a run. Each run has at most one job waiting or running. If a worker dies mid-batch, its lease runs out and another worker picks the job up; a job that keeps failing is retried with growing waits and marked failed after 3 tries, which the run page and the Admin page show.
+Runs happen in the background. Starting a run or pressing Continue puts a job in the `jobs` table and returns at once; a worker claims it, does one bounded batch, and queues the next batch until no companies are left, a limit stops the run, or someone presses **Stop** (the companies being checked at that moment are finished first). Closing the browser doesn't stop a run. Each run has at most one job waiting or running. If a worker dies mid-batch, its lease runs out and another worker picks the job up; a job that keeps failing is retried with growing waits and marked failed after 3 tries, which the run page and the Admin page show.
 
 If the model writes fewer than 4 search queries, code adds queries built from the thesis's service words and places, so every discovery round runs its full set of searches.
 
@@ -107,7 +124,7 @@ The **Market** page lists every company holding a current Texas A/C contractor l
 3. **State registry** (Comptroller franchise taxpayers, dataset `9cir-efmm`): adds address, city, zip, Secretary of State charter date, entity type and sometimes a NAICS code. A registry record is linked only on an exact normalized name (legal suffixes ignored), in the same county. A different county is accepted only for a distinctive name that no other licensed business shares and only one taxpayer has. One registry record links to one company at most. Anything else stays unlinked. Many small HVAC shops are assumed names or sole proprietors that never file franchise tax, so most companies have no registry record.
 4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one only if it names the company, is about HVAC work and points to Texas. Each check's reason is stored and shown. Admins run it in batches from the Market page.
 
-Raw records go into `source_records`, append-only: a new row only when a record's content changes. A re-import therefore keeps history, such as a license changing holders, for change detection later. `company_sources` records which outside record belongs to which company and why.
+Raw records go into `source_records`, append-only: a new row only when a record's content changes. Each re-import is also compared with the one before, and what changed is written to `company_events`: `market.joined`, `market.left`, `license.transferred`, `license.count_changed` and `license.holders_changed`. The first import reports nothing, because there is nothing to compare it with. `company_sources` records which outside record belongs to which company and why.
 
 ```bash
 npm run market -- --import         # free, about 4 minutes; same code as the Market page button
@@ -135,7 +152,7 @@ First results (26 November 2026): 11,468,210 loans scanned, 9,735 Texas HVAC loa
 
 ### Runs from a Market filter
 
-**Check the top 12** on the Market page opens the run form with that filter attached. The run takes the filtered companies in the page's order (up to the run's company cap) instead of searching the web, then checks them like any other run. The filter is stored on the run (`runs.cursor.market`), so Continue takes the next companies from the same list without repeats. Each company keeps its own size estimate, so a revenue thesis puts an overlapping estimate straight into the fit score. Discovery for these runs makes no search or model calls; checking the companies costs the same as in any other run.
+**Check the top 12** on the Market page opens the search form with that filter attached. The run takes the filtered companies in the page's order (up to the run's company cap) instead of searching the web, then checks them like any other run. The filter is stored on the run (`runs.cursor.market`), so Continue takes the next companies from the same list without repeats. Each company keeps its own size estimate, so a revenue thesis puts an overlapping estimate straight into the fit score. Discovery for these runs makes no search or model calls; checking the companies costs the same as in any other run.
 
 ## Hosting
 
@@ -153,7 +170,7 @@ To host the parts separately:
 
 ## Data kept over time
 
-Companies are permanent records shared by every run, matched on their own website's domain plus a normalized name. Each one has `first_seen_at` and `last_seen_at`. Every page fetch is stored as its own dated snapshot with a SHA-256 `content_hash` and is never overwritten, so a later re-check can tell what changed. `company_events` holds dated, evidence-backed events about a company; it is empty until the readiness signals are built. `GET /api/companies/<id>` returns one company's runs, snapshots and events.
+Companies are permanent records shared by every run, matched on their own website's domain plus a normalized name. Each one has `first_seen_at` and `last_seen_at`. Every page fetch is stored as its own dated snapshot with a SHA-256 `content_hash` and is never overwritten, so a later re-check can tell what changed. `company_events` holds dated events about a company, for now the changes found in the license records. `GET /api/companies/<id>` returns everything the company page shows.
 
 ## Known limits
 
@@ -168,6 +185,8 @@ Companies are permanent records shared by every run, matched on their own websit
 - Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
 - Size estimates cover only the 9% of firms with a linked PPP loan, and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
 - Size estimates reach a run only when the run's company is a Texas license holder (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
+- License changes are only as good as the grouping: a business that renames itself or changes county shows up as one company lapsing and another taking over its license.
+- Notes, stages, owners and saved views are shared by everyone who can sign in. People can delete only their own notes and views; admins can delete any.
 - The sign-in limit is per email, so someone who knows an email can lock it out for 15 minutes at a time.
 - Changing a password doesn't end sessions already open (they last up to 12 hours). Turning the account off does.
 - There is no self-service password reset. An admin sets a new password (`PATCH /api/users/<id>`) or runs `npm run user:add`.

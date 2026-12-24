@@ -10,6 +10,7 @@ import {
   licenseClass,
   looksLikePersonName,
   normalizeCounty,
+  TDLR_DATASET,
   TDLR_SOURCE,
   type FranchiseRow,
   type LicenseRow,
@@ -192,7 +193,13 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
     [...matches.values()].map((m) => ({ id: m.row.taxpayer_number, data: m.row })),
   );
 
-  const existing = await db.query<{ id: string; market_key: string }>(`SELECT id, market_key FROM companies WHERE market_key IS NOT NULL`);
+  const existing = await db.query<KnownCompany & { market_key: string }>(
+    `SELECT c.id, c.market_key, c.display_name AS name, COALESCE(m.active, false) AS active,
+            COALESCE(c.identity_keys->'tx_ac_licenses', '[]'::jsonb) AS licenses,
+            COALESCE(c.identity_keys->'tx_ac_license_holders', '[]'::jsonb) AS holders
+     FROM companies c LEFT JOIN market_members m ON m.company_id = c.id AND m.market = $1 WHERE c.market_key IS NOT NULL`,
+    [TX_HVAC],
+  );
   const idByKey = new Map(existing.rows.map((r) => [r.market_key, r.id]));
   let created = 0;
   let sole = 0;
@@ -258,7 +265,18 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
     "ON CONFLICT (market, company_id) DO UPDATE SET last_seen_at=now(), active=true",
   );
   // Companies whose licenses all disappeared from the current file are kept but marked inactive.
-  await db.query(`UPDATE market_members SET active=false WHERE market=$1 AND last_seen_at < now() - interval '1 hour'`, [TX_HVAC]);
+  const left = await db.query<{ company_id: string }>(
+    `UPDATE market_members SET active=false WHERE market=$1 AND active AND last_seen_at < now() - interval '1 hour' RETURNING company_id`,
+    [TX_HVAC],
+  );
+  const events = marketChanges(existing.rows, companies, left.rows.map((r) => r.company_id));
+  await insertMany(
+    db,
+    "company_events",
+    { id: "text", company_id: "text", kind: "text", source_url: "text", data: "jsonb", verification_status: "text" },
+    events.map((e) => ({ ...e, id: newId("ev_"), source_url: `https://data.texas.gov/d/${TDLR_DATASET}`, verification_status: "public_record" })),
+  );
+  log(`${events.length} changes since the last import`);
 
   // Without fresh statistics Postgres plans the Market list for near-empty tables until autovacuum catches up.
   await db.exec("ANALYZE companies, market_members, company_sources, source_records");
@@ -277,6 +295,46 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
   };
   log(`import done: ${JSON.stringify(stats)}`);
   return stats;
+}
+
+interface KnownCompany {
+  id: string;
+  name: string;
+  active: boolean;
+  licenses: string[];
+  holders: string[];
+}
+
+export type MarketEventKind = "market.joined" | "market.left" | "license.transferred" | "license.count_changed" | "license.holders_changed";
+
+/**
+ * What changed for each company between the last import and this one. The first import is the
+ * starting point, so it reports nothing. A license that moves to another company's name is
+ * reported as a transfer, because that is often how a sale or rename first shows in public records.
+ */
+export function marketChanges(before: KnownCompany[], now: CompanyRow[], leftIds: string[]) {
+  const events: Array<{ company_id: string; kind: MarketEventKind; data: Record<string, unknown> }> = [];
+  if (!before.some((c) => c.active)) return events;
+  const known = new Map(before.map((c) => [c.id, c]));
+  const heldBy = new Map(before.filter((c) => c.active).flatMap((c) => c.licenses.map((l) => [l, c] as const)));
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  for (const c of now) {
+    const keys = c.identity_keys as { tx_ac_licenses: string[]; tx_ac_license_holders: string[] };
+    const old = known.get(c.id);
+    const from = new Map(keys.tx_ac_licenses.map((l) => heldBy.get(l)).filter((o) => o && o.id !== c.id).map((o) => [o!.id, o!.name]));
+    if (from.size) {
+      const licenses = keys.tx_ac_licenses.filter((l) => from.has(heldBy.get(l)?.id ?? ""));
+      events.push({ company_id: c.id, kind: "license.transferred", data: { licenses, from: [...from].map(([id, name]) => ({ id, name })) } });
+    } else if (!old?.active) {
+      events.push({ company_id: c.id, kind: "market.joined", data: { licenses: keys.tx_ac_licenses, returned: !!old } });
+    } else if (old.licenses.length !== keys.tx_ac_licenses.length) {
+      events.push({ company_id: c.id, kind: "license.count_changed", data: { before: old.licenses.length, after: keys.tx_ac_licenses.length } });
+    } else if (!same(old.holders, keys.tx_ac_license_holders)) {
+      events.push({ company_id: c.id, kind: "license.holders_changed", data: { before: old.holders, after: keys.tx_ac_license_holders } });
+    }
+  }
+  for (const id of leftIds) events.push({ company_id: id, kind: "market.left", data: { licenses: known.get(id)?.licenses ?? [] } });
+  return events;
 }
 
 export interface SourceLink {
