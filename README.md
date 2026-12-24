@@ -6,6 +6,8 @@ Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". Th
 
 *Screenshots use made-up companies.*
 
+![Texas contractors ranked by sale signals](docs/market.png)
+
 ## Try it
 
 ```bash
