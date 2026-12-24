@@ -200,3 +200,7 @@ Companies are permanent records shared by every run, matched on their own websit
 - **Source types the model suggests** (when code has no rule for a page) are flagged and capped at the 15-point size case, so they can never reach Confirmed match.
 - **Embedded PGlite** is the default database so the app runs with no setup. `DATABASE_URL` switches to a regular Postgres.
 - **Refusals and schema failures** (Groq returns HTTP 400 when output fails the strict schema) count as a failed extraction, as PLAN.md specifies.
+
+## License
+
+[MIT](LICENSE)
