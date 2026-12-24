@@ -245,6 +245,14 @@ ALTER TABLE companies ADD COLUMN IF NOT EXISTS market_key text;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_checked_at timestamptz;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_match jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS companies_market_key ON companies (market_key) WHERE market_key IS NOT NULL;
+-- Derived from identity_keys by Postgres itself, so the Market list filters and sorts without parsing JSON.
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS license_count int
+  GENERATED ALWAYS AS (jsonb_array_length(COALESCE(identity_keys->'tx_ac_licenses', '[]'::jsonb))) STORED;
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS sole_proprietor boolean
+  GENERATED ALWAYS AS (COALESCE((identity_keys->>'sole_proprietor')::boolean, false)) STORED;
+CREATE INDEX IF NOT EXISTS companies_market_order ON companies (license_count DESC, formed_on, display_name, id);
+CREATE INDEX IF NOT EXISTS companies_name_norm ON companies (name_norm);
+CREATE INDEX IF NOT EXISTS run_companies_company ON run_companies (company_id);
 ALTER TABLE pages ALTER COLUMN run_id DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS pages_company_url ON pages (company_id, url, retrieved_at);
 

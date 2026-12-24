@@ -1,6 +1,6 @@
 import type { Db } from "../db";
 import { normalizeName } from "../text";
-import { distinctiveName, storeSourceRecords, TX_HVAC } from "./import";
+import { distinctiveName, linkSources, storeSourceRecords, TX_HVAC } from "./import";
 import { normalizeCounty } from "./texas";
 
 /**
@@ -67,6 +67,12 @@ export function splitCsvLine(line: string): string[] | null {
   return out;
 }
 
+function hasOddQuotes(line: string): boolean {
+  let odd = false;
+  for (let i = line.indexOf('"'); i >= 0; i = line.indexOf('"', i + 1)) odd = !odd;
+  return odd;
+}
+
 const HVAC_NAICS = /^23822/; // plumbing, heating and air-conditioning contractors
 /**
  * A name match alone could be a law office that shares a name with an HVAC shop, so a loan links
@@ -101,7 +107,8 @@ export async function streamPppFile(
   let buf = "";
   let header: string[] | null = null;
   let idx: number[] = [];
-  let pending = "";
+  let pending: string[] = [];
+  let open = false;
   let rows = 0;
   let kept = 0;
   let bytes = 0;
@@ -113,18 +120,19 @@ export async function streamPppFile(
       if (idx.some((i) => i < 0)) throw new Error(`${file}: unexpected columns`);
       return;
     }
-    const rec = pending ? `${pending}\n${line}` : line;
-    if (!pending && !rec.includes(",TX,")) {
-      rows++;
-      return;
+    // A quoted field can span lines. Every line's quotes are counted, Texas or not: skipping one
+    // would start the next line inside out and swallow the rest of the file.
+    if (hasOddQuotes(line)) open = !open;
+    if (open || pending.length) {
+      pending.push(line);
+      if (open) return;
     }
-    const cells = splitCsvLine(rec);
-    if (!cells) {
-      pending = rec;
-      return;
-    }
-    pending = "";
+    const rec = pending.length ? pending.join("\n") : line;
+    pending = [];
     rows++;
+    if (!rec.includes(",TX,")) return;
+    const cells = splitCsvLine(rec);
+    if (!cells) return;
     const r = Object.fromEntries(KEEP.map((k, j) => [k, (cells[idx[j]] ?? "").trim()])) as unknown as PppLoan;
     if (keep(r)) {
       kept++;
@@ -244,21 +252,7 @@ export async function importPpp(db: Db, log: (line: string) => void = () => {}, 
 async function linkPpp(db: Db, companies: MarketName[], loans: PppLoan[]) {
   const { links, ambiguous, otherIndustry } = matchLoans(companies, loans);
   await db.query(`DELETE FROM company_sources WHERE source=$1`, [PPP_SOURCE]);
-  const entries = [...links.entries()];
-  for (let i = 0; i < entries.length; i += 300) {
-    const chunk = entries.slice(i, i + 300);
-    const params: unknown[] = [];
-    const values = chunk.map(([loan, l], j) => {
-      params.push(PPP_SOURCE, loan, l.companyId, l.basis);
-      const b = j * 4;
-      return `($${b + 1},$${b + 2},$${b + 3},$${b + 4})`;
-    });
-    await db.query(
-      `INSERT INTO company_sources (source, external_id, company_id, match_basis) VALUES ${values.join(",")}
-       ON CONFLICT (source, external_id) DO UPDATE SET company_id=EXCLUDED.company_id, match_basis=EXCLUDED.match_basis`,
-      params,
-    );
-  }
+  await linkSources(db, [...links].map(([loan, l]) => ({ source: PPP_SOURCE, external_id: loan, company_id: l.companyId, match_basis: l.basis })));
   return {
     loans_linked: links.size,
     companies_with_loans: new Set([...links.values()].map((l) => l.companyId)).size,

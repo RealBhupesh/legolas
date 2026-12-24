@@ -59,11 +59,6 @@ export function inputCharBudget(promptChars: number): number {
   return Math.max(2_000, Math.floor(tokens * 3.2) - promptChars);
 }
 
-/** Worst-case input tokens per call, used only for the pre-call limit check. */
-export const WORST_CASE_INPUT_TOKENS = {
-  parse: 2_000,
-};
-
 export const RUNTIME = {
   /** Override with REQUEST_DEADLINE_MS (e.g. to test that a deadline stops cleanly). */
   get requestDeadlineMs() {

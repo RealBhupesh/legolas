@@ -1,6 +1,6 @@
 import { approxEqual, parseMoney, type MoneyFigure } from "./money";
 import { verifyPeriodEvidence, type PeriodEvidence } from "./period";
-import { locateQuote, normalizeForMatch, normalizeName, textNamesCompany, type QuoteBoundary } from "./text";
+import { locateNormalized, normalizeForMatch, normalizeName, textNamesCompany, type QuoteBoundary } from "./text";
 import type {
   CompanyIdentity,
   FactField,
@@ -144,6 +144,14 @@ interface BaseFactInput {
   quote: string;
 }
 
+/** A page is checked once per claim, and normalizing its text is most of that work: do it once per page. */
+const normalizedPages = new WeakMap<Page, string>();
+function normalizedPage(page: Page): string {
+  let text = normalizedPages.get(page);
+  if (text === undefined) normalizedPages.set(page, (text = normalizeForMatch(page.text)));
+  return text;
+}
+
 function baseChecks(
   fact: BaseFactInput,
   pages: Map<string, Page>,
@@ -154,7 +162,7 @@ function baseChecks(
   if (page.text_status === "unsupported_format" || !isSupportedContentType(page.content_type)) {
     return { result: { status: "unsupported_format", reason: "unsupported_format" } };
   }
-  const located = locateQuote(page.text, fact.quote, accepts);
+  const located = locateNormalized(normalizedPage(page), fact.quote, accepts);
   if (!located) return { result: fail("quote_not_found") };
   return { page, sentence: located.sentence };
 }

@@ -1,0 +1,9 @@
+.git
+.github
+.next
+.data
+.env*
+node_modules
+*.tsbuildinfo
+Dockerfile
+compose.yaml

@@ -3,8 +3,9 @@ import * as repo from "../db/repo";
 import { importTexasHvac } from "../market/import";
 import { importPpp, relinkPpp } from "../market/ppp";
 import { computeSizeEstimates } from "../market/size";
-import { findWebsite, nextCompaniesNeedingWebsite, saveWebsiteDecision } from "../market/websites";
+import { findWebsite, nextCompaniesNeedingWebsite, saveWebsiteDecision, type WebsiteDecision } from "../market/websites";
 import { LimitError } from "../limits";
+import { mapPool } from "../pool";
 import { audit } from "../users";
 import { continueRun, discoverMore, type BatchOutcome } from "../pipeline";
 
@@ -95,25 +96,31 @@ export const HANDLERS: Record<JobKind, (db: Db, payload: Record<string, unknown>
     const companies = await nextCompaniesNeedingWebsite(db, limit);
     let found = 0;
     let checked = 0;
-    for (const c of companies) {
+    let limited = false;
+    // Look up four at a time, but save one at a time: saving notes when another company already has the site.
+    let saving = Promise.resolve();
+    const save = (id: string, d: WebsiteDecision) => (saving = saving.then(() => saveWebsiteDecision(db, id, d)));
+    await mapPool(companies, 4, async (c) => {
+      if (limited) return;
       const ctx = { runId: null, deadline: Date.now() + 90_000, usage: repo.usageStore(db), log };
+      let d: WebsiteDecision;
       try {
-        const d = await findWebsite(ctx, db, c);
-        await saveWebsiteDecision(db, c.id, d);
-        checked++;
-        if (d.url) found++;
+        d = await findWebsite(ctx, db, c);
       } catch (e) {
         if (e instanceof LimitError) {
-          log(`website search stopped by a limit: ${e.message}`);
-          break;
+          if (!limited) log(`website search stopped by a limit: ${e.message}`);
+          limited = true;
+          return;
         }
         // One bad page must not stop the batch: record the error on that company and move on.
         const msg = ((e as Error)?.message ?? String(e)).slice(0, 300);
         log(`website search error for ${c.display_name}: ${msg}`);
-        await saveWebsiteDecision(db, c.id, { url: null, basis: `error: ${msg}`, tried: [], query: "" });
-        checked++;
+        d = { url: null, basis: `error: ${msg}`, tried: [], query: "" };
       }
-    }
+      await save(c.id, d);
+      checked++;
+      if (d.url) found++;
+    });
     await audit(db, null, "market.find_websites", { type: "market", id: "tx-hvac" }, { checked, found, asked: limit });
     return [];
   },

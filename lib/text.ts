@@ -18,7 +18,11 @@ export type QuoteBoundary = (before: string, after: string) => boolean;
 
 /** Find a normalized quote, optionally skipping occurrences whose edges cut through evidence. */
 export function locateQuote(pageText: string, quote: string, accepts?: QuoteBoundary): { sentence: string } | null {
-  const text = normalizeForMatch(pageText);
+  return locateNormalized(normalizeForMatch(pageText), quote, accepts);
+}
+
+/** locateQuote for text that already went through normalizeForMatch. */
+export function locateNormalized(text: string, quote: string, accepts?: QuoteBoundary): { sentence: string } | null {
   const q = normalizeForMatch(quote);
   if (q.length < 4) return null;
   const windowChars = 300;

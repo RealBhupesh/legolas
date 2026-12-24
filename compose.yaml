@@ -1,0 +1,42 @@
+# Web server, worker and Postgres on one machine: put the values from .env.example in .env, then
+# `docker compose up --build`. For a public host, put an HTTPS proxy in front of port 3000.
+x-app: &app
+  build: .
+  image: legolas
+  restart: unless-stopped
+  init: true
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/deal_discovery
+    WORKER_MODE: external
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  web:
+    <<: *app
+    ports: ["127.0.0.1:3000:3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+  worker:
+    <<: *app
+    command: ["npm", "run", "worker"]
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: deal_discovery
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d deal_discovery"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  db:

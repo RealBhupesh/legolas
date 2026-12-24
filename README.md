@@ -18,6 +18,7 @@ cp .env.example .env.local   # then fill in the values
 | `SESSION_SECRET` | 32+ random characters used to sign session cookies. |
 | `DATABASE_URL` | Optional. If empty, an embedded Postgres (PGlite) is stored in `./.data/pglite`. Only one process can open PGlite at a time, so stop the server before running the CLI scripts. |
 | `WORKER_MODE` | Optional. `inline` runs the background worker inside the web server; `external` expects `npm run worker` as its own process. Default: `inline` with PGlite, `external` with `DATABASE_URL`. |
+| `DATABASE_POOL_SIZE` | Optional. Postgres connections per process (default 5). |
 | `*_LIMIT*` | Spend and search caps (defaults: $3 and 25 searches per run, $10 and 100 searches per day, 12 companies per run). A full 12-company run is roughly 16 searches (about $0.13 at pay-as-you-go) plus well under $0.10 of Groq tokens. |
 
 ```bash
@@ -31,9 +32,11 @@ npm run worker         # standalone background worker (needs DATABASE_URL)
 NEW_USER_PASSWORD='…' npm run user:add -- --email you@firm.com --role admin   # add an account from the CLI
 ```
 
+Two offline benchmarks, with made-up data and no network: `npm run bench:market` (import and list 20,500 licenses) and `npm run bench:rescore` (re-verify and re-score a batch).
+
 ### Accounts
 
-The first sign-in creates the first admin (see `APP_PASSWORD`). Admins add teammates on the **Admin** page with a starting password of 12+ characters, set each person's role (Admin or Member) and can turn anyone's access off. A turned-off account is locked out on its next request, even with an open session. The app never lets you remove the last active admin. Passwords are stored as salted scrypt hashes.
+The first sign-in creates the first admin (see `APP_PASSWORD`). Admins add teammates on the **Admin** page with a starting password of 12+ characters, set each person's role (Admin or Member) and can turn anyone's access off. A turned-off account is locked out on its next request, even with an open session. The app never lets you remove the last active admin. Sign-in allows 10 tries per email per 15 minutes on each web process. Passwords are stored as salted scrypt hashes.
 
 The Admin page also shows the activity log: sign-ins (including failed ones), runs started, stopped and continued, shortlist changes, exports and account changes, with who did each and when.
 
@@ -48,7 +51,7 @@ Runs happen in the background. Starting a run or pressing Continue puts a job in
 
 If the model writes fewer than 4 search queries, code adds queries built from the thesis's service words and places, so every discovery round runs its full set of searches.
 
-Each batch runs under a 240-second deadline. Every model call and search checks its worst-case cost against the run and daily caps before it is sent, and writes an `api_usage` row.
+Each batch runs under a 240-second deadline. Every model call and search checks its worst-case cost, plus that of calls still in flight in the same process, against the run and daily caps before it is sent, and writes an `api_usage` row. Several worker processes can still pass the same check at the same moment, so leave a little headroom in the caps if you run more than one.
 
 The fetcher only opens public http(s) addresses. It rejects private, loopback and link-local IPs on every redirect, and stops after 15 seconds or 2 MB.
 
@@ -136,7 +139,11 @@ First results (26 November 2026): 11,468,210 loans scanned, 9,735 Texas HVAC loa
 
 ## Hosting
 
-The app is ready for a regular Postgres and separate worker processes. It hasn't been deployed yet. To host it:
+The app is ready for a regular Postgres and separate worker processes. It hasn't been deployed yet.
+
+On one machine with Docker, add `POSTGRES_PASSWORD=<letters and digits>` to a `.env` made from `.env.example`, then run `docker compose up --build`. That starts the web server on `127.0.0.1:3000`, a worker and Postgres. Session cookies are HTTPS-only in production, so put an HTTPS proxy in front for anything but localhost. The same image runs either process: the web server by default, the worker with `npm run worker`.
+
+To host the parts separately:
 
 1. **Database**: create a managed Postgres (Neon, Supabase, RDS or similar) and set `DATABASE_URL`. Tables are created on first start.
 2. **Web**: `npm run build && npm run start` on any Node 20+ host (Render, Railway, Fly, a VM). Set every variable from `.env.example`, a long random `SESSION_SECRET`, and `NODE_ENV=production` so cookies are marked secure.
@@ -161,6 +168,8 @@ Companies are permanent records shared by every run, matched on their own websit
 - Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
 - Size estimates cover only the 9% of firms with a linked PPP loan, and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
 - Size estimates reach a run only when the run's company is a Texas license holder (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
+- The sign-in limit is per email, so someone who knows an email can lock it out for 15 minutes at a time.
+- Changing a password doesn't end sessions already open (they last up to 12 hours). Turning the account off does.
 - There is no self-service password reset. An admin sets a new password (`PATCH /api/users/<id>`) or runs `npm run user:add`.
 
 ## Changes from PLAN.md

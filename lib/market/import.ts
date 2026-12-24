@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { newId, type Db } from "../db";
+import { insertMany, newId, type Db } from "../db";
 import { normalizeName } from "../text";
 import {
   countyFromCode,
@@ -10,7 +10,6 @@ import {
   licenseClass,
   looksLikePersonName,
   normalizeCounty,
-  parseMmDdYyyy,
   TDLR_SOURCE,
   type FranchiseRow,
   type LicenseRow,
@@ -48,7 +47,7 @@ export function marketKey(name: string, county: string | null): string | null {
 
 /**
  * Append a source record only when its content changed since the last fetch. Returns the
- * number of new rows. Batched so 20,000 records take a handful of queries.
+ * number of new rows.
  */
 export async function storeSourceRecords(db: Db, source: string, rows: Array<{ id: string; data: unknown }>): Promise<number> {
   const latest = await db.query<{ external_id: string; content_hash: string }>(
@@ -58,16 +57,12 @@ export async function storeSourceRecords(db: Db, source: string, rows: Array<{ i
   const have = new Map(latest.rows.map((r) => [r.external_id, r.content_hash]));
   const unique = [...new Map(rows.map((r) => [r.id, r])).values()];
   const changed = unique.map((r) => ({ ...r, h: hash(r.data) })).filter((r) => have.get(r.id) !== r.h);
-  for (let i = 0; i < changed.length; i += 500) {
-    const chunk = changed.slice(i, i + 500);
-    const params: unknown[] = [];
-    const values = chunk.map((r, j) => {
-      params.push(newId("sr_"), source, r.id, r.h, JSON.stringify(r.data));
-      const b = j * 5;
-      return `($${b + 1},$${b + 2},$${b + 3},$${b + 4},$${b + 5})`;
-    });
-    await db.query(`INSERT INTO source_records (id, source, external_id, content_hash, data) VALUES ${values.join(",")}`, params);
-  }
+  await insertMany(
+    db,
+    "source_records",
+    { id: "text", source: "text", external_id: "text", content_hash: "text", data: "jsonb" },
+    changed.map((r) => ({ id: newId("sr_"), source, external_id: r.id, content_hash: r.h, data: r.data })),
+  );
   return changed.length;
 }
 
@@ -165,6 +160,12 @@ export function matchFranchise(groups: Map<string, Group>, rows: FranchiseRow[])
   return { matches, ambiguous };
 }
 
+const COMPANY_COLUMNS = {
+  id: "text", display_name: "text", name_norm: "text", hq_state: "text", county: "text", hq_city: "text", address: "text", zip: "text",
+  formed_on: "date", entity_type: "text", naics: "text", identity_keys: "jsonb", market_key: "text",
+};
+type CompanyRow = Record<keyof typeof COMPANY_COLUMNS, unknown> & { id: string };
+
 export async function importTexasHvac(db: Db, log: (line: string) => void = () => {}): Promise<ImportStats> {
   log("fetching A/C contractor licenses from data.texas.gov");
   const licenses = await fetchAcContractorLicenses();
@@ -195,21 +196,25 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
   const idByKey = new Map(existing.rows.map((r) => [r.market_key, r.id]));
   let created = 0;
   let sole = 0;
+  const companies: CompanyRow[] = [];
+  const unregistered: string[] = [];
+  // Keyed by record: an id repeated in the source file links once, to its last company.
+  const links = new Map<string, SourceLink>();
+  const link = (l: SourceLink) => links.set(`${l.source}|${l.external_id}`, l);
   for (const g of groups.values()) {
     if (g.soleProprietor) sole++;
-    const f = matches.get(g.key)?.row;
-    const classes = [...new Set(g.licenses.map((l) => licenseClass(l.license_subtype)).filter(Boolean))].sort();
-    const keys = {
-      market: TX_HVAC,
-      name: normalizeName(g.name),
-      tx_ac_licenses: g.licenses.map((l) => l.license_number).sort((a, b) => Number(a) - Number(b)),
-      tx_ac_license_holders: [...new Set(g.licenses.map((l) => l.owner_name).filter(Boolean))],
-      tx_ac_classes: classes,
-      sole_proprietor: g.soleProprietor,
-      ...(f ? { tx_taxpayer_number: f.taxpayer_number, tx_sos_file_number: f.secretary_of_state_sos_or_coa_file_number ?? null } : {}),
-    };
-    const fields = {
+    const match = matches.get(g.key);
+    const f = match?.row;
+    let id = idByKey.get(g.key);
+    if (!id) {
+      id = newId("c_");
+      created++;
+    }
+    companies.push({
+      id,
       display_name: displayName(f?.taxpayer_name ?? g.name),
+      name_norm: normalizeName(g.name),
+      hq_state: "TX",
       county: g.county,
       hq_city: f?.taxpayer_city ? displayName(f.taxpayer_city) : null,
       address: f?.taxpayer_address ?? null,
@@ -217,39 +222,46 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
       formed_on: f?.sos_charter_date ? f.sos_charter_date.slice(0, 10) : null,
       entity_type: f?.taxpayer_organizational_type ?? null,
       naics: f?._621111?.trim() || null,
-    };
-    let id = idByKey.get(g.key);
-    if (id) {
-      await db.query(
-        `UPDATE companies SET display_name=$2, county=$3, hq_city=$4, address=$5, zip=$6,
-           formed_on=$7::date, entity_type=$8, naics=$9,
-           identity_keys = (identity_keys - 'tx_taxpayer_number' - 'tx_sos_file_number') || $10::jsonb, last_seen_at=now(), updated_at=now()
-         WHERE id=$1`,
-        [id, fields.display_name, fields.county, fields.hq_city, fields.address, fields.zip, fields.formed_on, fields.entity_type, fields.naics, JSON.stringify(keys)],
-      );
-    } else {
-      id = newId("c_");
-      created++;
-      await db.query(
-        `INSERT INTO companies (id, display_name, name_norm, hq_state, county, hq_city, address, zip, formed_on, entity_type, naics, identity_keys, market_key)
-         VALUES ($1,$2,$3,'TX',$4,$5,$6,$7,$8::date,$9,$10,$11,$12)`,
-        [id, fields.display_name, normalizeName(g.name), fields.county, fields.hq_city, fields.address, fields.zip, fields.formed_on, fields.entity_type, fields.naics, JSON.stringify(keys), g.key],
-      );
-      idByKey.set(g.key, id);
-    }
-    if (!f) await db.query(`DELETE FROM company_sources WHERE company_id=$1 AND source=$2`, [id, FRANCHISE_SOURCE]);
-    await linkSources(db, id, [
-      ...g.licenses.map((l) => ({ source: TDLR_SOURCE, external_id: l.license_number, basis: "license business name + county" })),
-      ...(f ? [{ source: FRANCHISE_SOURCE, external_id: f.taxpayer_number, basis: matches.get(g.key)!.basis }] : []),
-    ]);
-    await db.query(
-      `INSERT INTO market_members (market, company_id) VALUES ($1,$2)
-       ON CONFLICT (market, company_id) DO UPDATE SET last_seen_at=now(), active=true`,
-      [TX_HVAC, id],
-    );
+      identity_keys: {
+        market: TX_HVAC,
+        name: normalizeName(g.name),
+        tx_ac_licenses: g.licenses.map((l) => l.license_number).sort((a, b) => Number(a) - Number(b)),
+        tx_ac_license_holders: [...new Set(g.licenses.map((l) => l.owner_name).filter(Boolean))],
+        tx_ac_classes: [...new Set(g.licenses.map((l) => licenseClass(l.license_subtype)).filter(Boolean))].sort(),
+        sole_proprietor: g.soleProprietor,
+        ...(f ? { tx_taxpayer_number: f.taxpayer_number, tx_sos_file_number: f.secretary_of_state_sos_or_coa_file_number ?? null } : {}),
+      },
+      market_key: g.key,
+    });
+    for (const l of g.licenses) link({ source: TDLR_SOURCE, external_id: l.license_number, company_id: id, match_basis: "license business name + county" });
+    if (match) link({ source: FRANCHISE_SOURCE, external_id: match.row.taxpayer_number, company_id: id, match_basis: match.basis });
+    else unregistered.push(id);
   }
+  // An update keeps what a license file cannot know: the name the company was first filed under and its state.
+  await insertMany(
+    db,
+    "companies",
+    COMPANY_COLUMNS,
+    companies,
+    `ON CONFLICT (id) DO UPDATE SET display_name=EXCLUDED.display_name, county=EXCLUDED.county, hq_city=EXCLUDED.hq_city,
+       address=EXCLUDED.address, zip=EXCLUDED.zip, formed_on=EXCLUDED.formed_on, entity_type=EXCLUDED.entity_type, naics=EXCLUDED.naics,
+       identity_keys=(companies.identity_keys - 'tx_taxpayer_number' - 'tx_sos_file_number') || EXCLUDED.identity_keys,
+       last_seen_at=now(), updated_at=now()`,
+  );
+  await db.query(`DELETE FROM company_sources WHERE source=$1 AND company_id = ANY($2::text[])`, [FRANCHISE_SOURCE, unregistered]);
+  await linkSources(db, [...links.values()]);
+  await insertMany(
+    db,
+    "market_members",
+    { market: "text", company_id: "text" },
+    companies.map((c) => ({ market: TX_HVAC, company_id: c.id })),
+    "ON CONFLICT (market, company_id) DO UPDATE SET last_seen_at=now(), active=true",
+  );
   // Companies whose licenses all disappeared from the current file are kept but marked inactive.
   await db.query(`UPDATE market_members SET active=false WHERE market=$1 AND last_seen_at < now() - interval '1 hour'`, [TX_HVAC]);
+
+  // Without fresh statistics Postgres plans the Market list for near-empty tables until autovacuum catches up.
+  await db.exec("ANALYZE companies, market_members, company_sources, source_records");
 
   const stats: ImportStats = {
     licenses: licenses.length,
@@ -267,19 +279,20 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
   return stats;
 }
 
-async function linkSources(db: Db, companyId: string, links: Array<{ source: string; external_id: string; basis: string }>) {
-  for (let i = 0; i < links.length; i += 200) {
-    const chunk = links.slice(i, i + 200);
-    const params: unknown[] = [];
-    const values = chunk.map((l, j) => {
-      params.push(l.source, l.external_id, companyId, l.basis);
-      const b = j * 4;
-      return `($${b + 1},$${b + 2},$${b + 3},$${b + 4})`;
-    });
-    await db.query(
-      `INSERT INTO company_sources (source, external_id, company_id, match_basis) VALUES ${values.join(",")}
-       ON CONFLICT (source, external_id) DO UPDATE SET company_id=EXCLUDED.company_id, match_basis=EXCLUDED.match_basis`,
-      params,
-    );
-  }
+export interface SourceLink {
+  source: string;
+  external_id: string;
+  company_id: string;
+  match_basis: string;
+}
+
+/** Record which company each outside record belongs to. Each (source, external_id) must appear once. */
+export function linkSources(db: Db, links: SourceLink[]): Promise<void> {
+  return insertMany(
+    db,
+    "company_sources",
+    { source: "text", external_id: "text", company_id: "text", match_basis: "text" },
+    links,
+    "ON CONFLICT (source, external_id) DO UPDATE SET company_id=EXCLUDED.company_id, match_basis=EXCLUDED.match_basis",
+  );
 }

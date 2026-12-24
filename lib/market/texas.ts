@@ -7,6 +7,8 @@
  *    charter date, entity type and (sometimes) NAICS code. County is a code: the county's
  *    position in the alphabetical list below (15 = Bexar, 101 = Harris).
  */
+import { mapPool } from "../pool";
+
 const PORTAL = "https://data.texas.gov/resource";
 export const TDLR_DATASET = "7358-krk7";
 export const FRANCHISE_DATASET = "9cir-efmm";
@@ -138,15 +140,17 @@ function soqlString(s: string): string {
  */
 export async function fetchFranchiseByNamePrefixes(names: string[], batch = 40, onBatch?: (done: number, total: number) => void): Promise<FranchiseRow[]> {
   const unique = [...new Set(names.map((n) => n.toUpperCase().trim()).filter((n) => n.length >= 3))];
-  const out: FranchiseRow[] = [];
-  for (let i = 0; i < unique.length; i += batch) {
-    const chunk = unique.slice(i, i + batch);
+  const chunks = Array.from({ length: Math.ceil(unique.length / batch) }, (_, i) => unique.slice(i * batch, (i + 1) * batch));
+  let done = 0;
+  // Four at a time: the portal's response time is the bottleneck, and its rate limits still hold.
+  const pages = await mapPool(chunks, 4, async (chunk) => {
     const where = chunk.map((n) => `starts_with(taxpayer_name, ${soqlString(n)})`).join(" OR ");
     const rows = await soql<FranchiseRow>(FRANCHISE_DATASET, { $where: where, $limit: "5000" });
-    out.push(...rows.map(stripComputed));
-    onBatch?.(Math.min(i + batch, unique.length), unique.length);
-  }
-  return out;
+    done += chunk.length;
+    onBatch?.(done, unique.length);
+    return rows.map(stripComputed);
+  });
+  return pages.flat();
 }
 
 /** License classes: A = unlimited tonnage, B = up to 25 tons cooling / 1.5M BTU heating. */
@@ -166,11 +170,6 @@ export function looksLikePersonName(businessName: string, ownerName: string | un
     if (last && first && b === `${first} ${last}`) return true;
   }
   return false;
-}
-
-export function parseMmDdYyyy(s: string | undefined): string | null {
-  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s ?? "");
-  return m ? `${m[3]}-${m[1]}-${m[2]}` : null;
 }
 
 /** "WOLF, JAMES R" -> "James R Wolf"; business names -> Title Case with common acronyms kept. */

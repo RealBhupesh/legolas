@@ -59,10 +59,6 @@ export function checkCall(spent: SpendSoFar, b: CallBudget, hasRun: boolean): Li
   return { ok: true, reason: null, scope: null };
 }
 
-export function companyCapReached(companiesInRun: number): boolean {
-  return companiesInRun >= LIMITS.runCompanies;
-}
-
 export class LimitError extends Error {
   constructor(
     public readonly reason: string,
