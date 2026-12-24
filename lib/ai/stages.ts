@@ -288,7 +288,7 @@ export async function extractFacts(
   company: { name: string; website_url: string },
   pages: Array<{ localId: string; url: string; text: string; supported: boolean }>,
 ): Promise<FactsExtraction> {
-  // Split the per-call text budget (sized to the Groq TPM limit) across the readable pages.
+  // Split the per-call text budget (sized to the key's tokens-per-minute limit) across the readable pages.
   const readable = pages.filter((p) => p.supported).length || 1;
   const perPage = Math.min(BOUNDS.extractPageChars, Math.floor(inputCharBudget(EXTRACT_SYSTEM.length + 800) / readable));
   const body = pages

@@ -59,11 +59,13 @@ export default function AdminPage() {
   const { data: log, error: logError } = useApi<{ audit: AuditRow[]; queue: Queue; failed_jobs: FailedJob[] }>("/api/audit");
   const [tab, setTab] = useState<Tab>("users");
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [settingFor, setSettingFor] = useState<string | null>(null);
 
   if (status === 403) return <ErrorNote>Only admins can open this page.</ErrorNote>;
   if (error && !people) return <ErrorNote>{error}</ErrorNote>;
   const users = people?.users;
   const queue = log?.queue;
+  const settingUser = users?.find((u) => u.id === settingFor);
 
   async function patch(u: User, body: Partial<Pick<User, "role" | "disabled">> & { password?: string }, done?: string) {
     setNotice(null);
@@ -124,6 +126,17 @@ export default function AdminPage() {
           <Skeleton />
         ) : (
           <div className="overflow-x-auto">
+            {settingUser && (
+              <SetPassword
+                key={settingUser.id}
+                email={settingUser.email}
+                onCancel={() => setSettingFor(null)}
+                onSet={(password) => {
+                  setSettingFor(null);
+                  void patch(settingUser, { password }, `New password set for ${settingUser.email}. Share it with them directly; their open sessions were signed out.`);
+                }}
+              />
+            )}
             <table className="table">
               <thead>
                 <tr>
@@ -153,16 +166,9 @@ export default function AdminPage() {
                     </td>
                     <td>
                       <div className="flex justify-end gap-2">
-                      <Popover align="right" trigger="Set password">
-                        {(close) => (
-                          <SetPassword
-                            onSet={async (password) => {
-                              close();
-                              await patch(u, { password }, `New password set for ${u.email}. Share it with them directly; their open sessions were signed out.`);
-                            }}
-                          />
-                        )}
-                      </Popover>
+                      <button className="btn" aria-expanded={settingFor === u.id} onClick={() => setSettingFor(settingFor === u.id ? null : u.id)}>
+                        Set password
+                      </button>
                       <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
                         {u.disabled ? "Turn access back on" : "Turn off access"}
                       </button>
@@ -263,17 +269,23 @@ export default function AdminPage() {
   );
 }
 
-function SetPassword({ onSet }: { onSet: (password: string) => void }) {
+function SetPassword({ email, onSet, onCancel }: { email: string; onSet: (password: string) => void; onCancel: () => void }) {
   return (
     <form
-      className="w-64 space-y-2"
+      className="panel mb-4 flex flex-wrap items-end gap-2 p-4"
       onSubmit={(e) => {
         e.preventDefault();
         onSet((e.currentTarget.elements.namedItem("new-password") as HTMLInputElement).value);
       }}
     >
-      <input name="new-password" className="input w-full" type="text" autoComplete="off" autoFocus minLength={12} required aria-label="New password" placeholder="New password, 12+ characters" />
-      <button className="btn btn-primary w-full">Set password</button>
+      <label className="min-w-56 flex-1 text-[13px] font-medium">
+        New password for {email}
+        <input name="new-password" className="input mt-1 w-full font-normal" type="text" autoComplete="off" autoFocus minLength={12} required placeholder="At least 12 characters" />
+      </label>
+      <button className="btn btn-primary">Set password</button>
+      <button type="button" className="btn" onClick={onCancel}>
+        Cancel
+      </button>
     </form>
   );
 }

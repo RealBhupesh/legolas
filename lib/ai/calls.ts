@@ -1,13 +1,12 @@
-import Groq from "groq-sdk";
 import type { z } from "zod";
 import { MODEL } from "../config";
 import { callModel, ExtractionError, type CallContext } from "./client";
+import { ProviderError } from "./providers";
 import { toStrictJsonSchema } from "./schemas";
 
 /**
  * Tool-free call with strict JSON-schema structured output, then zod validation in code.
- * gpt-oss reasoning tokens count against max_completion_tokens and are billed as output;
- * reasoning text is not returned (include_reasoning: false).
+ * Reasoning tokens count against maxTokens and are billed as output; reasoning text is not used.
  */
 export async function extractJson<S extends z.ZodType>(
   ctx: CallContext,
@@ -26,9 +25,9 @@ export async function extractJson<S extends z.ZodType>(
   try {
     return await extractOnce(ctx, stage, args);
   } catch (e) {
-    // Groq rejects output that fails the strict schema with json_validate_failed. That is
-    // intermittent, so retry once, moving a light-model call up to the main model.
-    if (e instanceof ExtractionError && e.stopReason === "json_validate_failed") {
+    // A service can give up on matching the strict schema. That is intermittent, so retry once,
+    // moving a light-model call up to the main model.
+    if (e instanceof ExtractionError && e.stopReason === "schema_failed") {
       const model = args.model === MODEL ? args.model : MODEL;
       ctx.log?.(`${stage}: output failed the schema; retrying once on ${model}`);
       return extractOnce(ctx, `${stage}:retry`, { ...args, model });
@@ -50,47 +49,33 @@ async function extractOnce<S extends z.ZodType>(
       stage,
       {
         model: args.model,
-        max_completion_tokens: args.maxTokens,
-        reasoning_effort: args.reasoning ?? "low",
-        include_reasoning: false,
-        messages: [
-          { role: "system", content: args.system },
-          { role: "user", content: args.user },
-        ],
-        response_format: {
-          type: "json_schema",
-          json_schema: { name: args.schemaName, strict: true, schema: toStrictJsonSchema(args.schema) },
-        },
+        maxTokens: args.maxTokens,
+        reasoning: args.reasoning ?? "low",
+        system: args.system,
+        user: args.user,
+        schemaName: args.schemaName,
+        schema: toStrictJsonSchema(args.schema),
       },
       { timeoutMs: args.timeoutMs, budget: { model: args.model, inputTokens: inputEstimate, maxTokens: args.maxTokens, searchMaxUses: 0 } },
     );
   } catch (e) {
-    // Groq returns 400 when generated JSON fails the schema; that is a failed extraction.
-    if (e instanceof Groq.BadRequestError) {
-      const body = e.error as { code?: string; error?: { code?: string } } | undefined;
-      const code = body?.error?.code ?? body?.code ?? (e.message.includes("json_validate_failed") ? "json_validate_failed" : undefined);
-      throw new ExtractionError(`${stage}: ${e.message.slice(0, 300)}`, code === "json_validate_failed" ? "json_validate_failed" : "schema");
+    if (e instanceof ProviderError && e.kind === "schema") throw new ExtractionError(`${stage}: ${e.message}`, "schema_failed");
+    if (e instanceof ProviderError && e.kind === "too_large") {
+      throw new ExtractionError(`${stage}: prompt is larger than the key's tokens-per-minute limit. Set AI_TPM_LIMIT to your tier's limit (Groq's free tier: 8000).`, "too_large");
     }
-    if (e instanceof Groq.APIError && e.status === 413) {
-      throw new ExtractionError(
-        `${stage}: prompt is larger than the Groq key's tokens-per-minute limit. Set GROQ_TPM_LIMIT to your tier's limit (free tier: 8000).`,
-        "too_large",
-      );
-    }
+    if (e instanceof ProviderError && e.status === 400) throw new ExtractionError(`${stage}: ${e.message}`, "bad_request");
     throw e;
   }
-  const choice = res.choices[0];
-  if (!choice) throw new ExtractionError(`${stage}: empty response`, null);
-  if (choice.finish_reason === "length") throw new ExtractionError(`${stage}: output hit max_completion_tokens`, "length");
-  const msg = choice.message as { content: string | null; refusal?: string | null };
-  if (msg.refusal) throw new ExtractionError(`${stage}: model declined (refusal)`, "refusal");
+  if (res.finish === "length") throw new ExtractionError(`${stage}: the answer was cut off at its length limit`, "length");
+  if (res.finish === "refusal") throw new ExtractionError(`${stage}: model declined (refusal)`, "refusal");
+  if (res.finish === "schema") throw new ExtractionError(`${stage}: output failed the schema`, "schema_failed");
   let json: unknown;
   try {
-    json = JSON.parse(msg.content ?? "");
+    json = JSON.parse(res.text);
   } catch {
-    throw new ExtractionError(`${stage}: response was not valid JSON`, choice.finish_reason);
+    throw new ExtractionError(`${stage}: response was not valid JSON`, res.finish);
   }
   const parsed = args.schema.safeParse(json);
-  if (!parsed.success) throw new ExtractionError(`${stage}: schema validation failed: ${parsed.error.message.slice(0, 300)}`, choice.finish_reason);
+  if (!parsed.success) throw new ExtractionError(`${stage}: schema validation failed: ${parsed.error.message.slice(0, 300)}`, res.finish);
   return parsed.data;
 }

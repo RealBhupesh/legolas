@@ -7,7 +7,7 @@ import { claim, complete, enqueue, extendLease, fail, heartbeat, type Job } from
 
 /**
  * The background worker: claim a job, run it, record the result, repeat. One job at a time per
- * worker (the free Groq tier cannot feed more). Runs either inside the web server process
+ * worker (a free model tier cannot feed more). Runs either inside the web server process
  * (embedded PGlite allows only one process) or as its own process (`npm run worker`) against
  * a shared Postgres.
  */

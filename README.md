@@ -29,6 +29,7 @@ cp .env.example .env.local   # then fill in the values
 
 | Variable | What it is |
 | --- | --- |
+| `AI_PROVIDER` | Optional: `groq` (default), `openai`, `anthropic` or `local`. See [Choosing a model](#choosing-a-model). |
 | `GROQ_API_KEY` | Groq key (console.groq.com/keys). Runs OpenAI's open-weight models `openai/gpt-oss-120b` (fact extraction) and `openai/gpt-oss-20b` (thesis, search queries, candidate list). |
 | `GROQ_TPM_LIMIT` | Your Groq key's tokens-per-minute limit (default 8000, the free tier). Each prompt is cut to fit it, and below 30,000 companies are processed one at a time. A higher tier lets the model read more of each page. |
 | `TAVILY_API_KEY` | Tavily key (app.tavily.com) for web search, plus extract as a fallback when a site blocks our fetcher. Free tier: 1,000 credits a month. |
@@ -54,7 +55,24 @@ NEW_USER_PASSWORD='…' npm run user:add -- --email you@firm.com --role admin   
 
 Two offline benchmarks, with made-up data and no network: `npm run bench:market` (import and list 20,500 licenses) and `npm run bench:rescore` (re-verify and re-score a batch).
 
-### Accounts
+### Choosing a model
+
+Groq is the default because it has a free tier. The checks that matter run in code against stored page text, so the app works the same with any model that can answer in a strict JSON schema; a better model finds more facts.
+
+| `AI_PROVIDER` | Also set |
+| --- | --- |
+| `groq` | `GROQ_API_KEY`, and `GROQ_TPM_LIMIT` on a paid tier |
+| `openai` | `OPENAI_API_KEY`, `AI_MODEL`. `AI_REASONING=off` for a model that doesn't accept a reasoning effort. `AI_BASE_URL` for another service with the same API |
+| `anthropic` | `ANTHROPIC_API_KEY`, `AI_MODEL`. `AI_REASONING=off` for a model that doesn't accept an effort setting |
+| `local` | `AI_BASE_URL` (Ollama: `http://localhost:11434/v1`), `AI_MODEL`, and `AI_API_KEY` if the server wants one. No company text leaves your machine for the model; web search still uses Tavily |
+
+- `AI_LIGHT_MODEL` is an optional cheaper model for reading the thesis, writing searches and picking candidates.
+- `AI_PRICE=<input>/<output>` (USD per million tokens, and `AI_LIGHT_PRICE` for the light model) makes costs and spend caps exact. Without it, an unknown paid model counts as $10/$50, so the caps stop a run early rather than late. Local models count as free.
+- `AI_TPM_LIMIT` is your key's tokens per minute, or a local model's context size (defaults: 8,000 Groq, 200,000 OpenAI and Anthropic, 16,000 local). Prompts are cut to fit it.
+
+Check a new setup with `npm run spike`.
+
+## Accounts
 
 The first sign-in creates the first admin (see `APP_PASSWORD`). Admins add teammates on the **Admin** page with a starting password of 12+ characters, set each person's role (Admin or Member) and can turn anyone's access off. A turned-off account is locked out on its next request, even with an open session. The app never lets you remove the last active admin. Sign-in allows 10 tries per email per 15 minutes on each web process. Passwords are stored as salted scrypt hashes.
 
@@ -62,8 +80,8 @@ The Admin page also shows the activity log: sign-ins (including failed ones), ru
 
 ## How a run works
 
-1. **Read thesis**: one gpt-oss-20b call with strict JSON-schema output turns the thesis into criteria you can edit: metric, range, currency, geography, required or preferred, and ownership preferences.
-2. **Find companies**: gpt-oss-20b writes up to 4 search queries, the code runs them on Tavily (1 credit each), and gpt-oss-20b picks candidates from the result list. Up to 12 per run. A website no search result points to stays "unconfirmed" until it is fetched.
+1. **Read thesis**: one light-model call with strict JSON-schema output turns the thesis into criteria you can edit: metric, range, currency, geography, required or preferred, and ownership preferences.
+2. **Find companies**: the light model writes up to 4 search queries, the code runs them on Tavily (1 credit each), and it picks candidates from the result list. Up to 12 per run. A website no search result points to stays "unconfirmed" until it is fetched.
 3. **Continue (next 3)**: for each company the **code** fetches the homepage and one about or contact page linked from it, runs one Tavily search for `"<name>" revenue OR EBITDA OR acquired`, and fetches the first result that names the company. If a site blocks the fetcher or returns almost no text, Tavily extract is tried for that URL. Every page's text is stored. gpt-oss-120b then reads the stored text (12,000 characters per page) and returns facts, each with a page id and a verbatim quote.
 4. **Verify, dedupe and score** run in plain TypeScript. The model never produces a score, group or label.
 

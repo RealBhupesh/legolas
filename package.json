@@ -24,8 +24,8 @@
     "postcss": "^8.5.33"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@electric-sql/pglite": "^0.6.0",
-    "groq-sdk": "^1.6.0",
     "next": "^15.5.29",
     "nodemailer": "^11.1.0",
     "pg": "^8.23.1",
