@@ -5,11 +5,12 @@ import type { Stage } from "@/lib/pipeline-stages";
 import type { CompanyFact, FinancialFact, MissingItem, ResultGroup, ScorePart } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "../../api-client";
 import { describeEvent, holderName } from "@/lib/events";
+import { DEFAULT_MARKET, isMarket, marketDef } from "@/lib/market/markets";
 import { FactList, FinancialList, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
 import type { Me } from "../../shell";
 import {
-  ago, Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
+  ago, Empty, ErrorNote, fmtDate, fmtPhone, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
   type PipelineItem, type SaleSignals, type TeamMember,
 } from "../../ui";
 
@@ -29,9 +30,8 @@ interface CompanyData {
     formed_on: string | null;
     entity_type: string | null;
     naics: string | null;
-    licenses: string[] | null;
-    classes: string[] | null;
-    holders: string[] | null;
+    phone: string | null;
+    markets: Array<{ market: string; active: boolean; licenses: string[]; classes: string[]; holders: string[]; since: string | null; expires: string | null }>;
     first_seen_at: string;
   };
   size: { method: "ppp" | "model"; confidence: string; revenue_low: number; revenue_high: number; employees: number | null; basis_year: number | null; detail: SizeDetail } | null;
@@ -78,7 +78,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
 
   const { company: c, size, shortlist: saved, runs } = data;
   const latest = runs.find((r) => r.status === "done");
-  const place = [c.hq_city, c.hq_state && !c.county ? c.hq_state : null, c.county ? `${titleCase(c.county)} County, TX` : null].filter(Boolean).join(", ");
+  const place = [c.hq_city, c.county ? `${titleCase(c.county)} County` : null, c.hq_state].filter(Boolean).join(", ");
   const attempt = (p: Promise<unknown>) => (setError(null), p.catch((e: Error) => setError(e.message)));
 
   return (
@@ -139,8 +139,19 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
               <Detail label="Entity" value={c.entity_type && (ENTITY[c.entity_type] ?? c.entity_type)} />
               <Detail label="Formed" value={c.formed_on && fmtDate(c.formed_on)} />
               <Detail label="Industry code" value={c.naics && `NAICS ${c.naics}`} />
-              <Detail label="Licenses" value={c.licenses?.length ? `${c.licenses.join(", ")}${c.classes?.length ? ` (class ${c.classes.join("/")})` : ""}` : null} />
-              <Detail label="License holders" value={c.holders?.map(holderName).join(", ")} />
+              <Detail label="Phone" value={c.phone && <a href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}>{fmtPhone(c.phone)}</a>} />
+              {c.markets.map((m) => (
+                <Detail
+                  key={m.market}
+                  label={c.markets.length > 1 && isMarket(m.market) ? `${marketDef(m.market).trade === "hvac" ? "HVAC" : "Electrical"} license` : "Licenses"}
+                  value={
+                    m.licenses.length
+                      ? [`${m.licenses.join(", ")}${m.classes.length ? ` (class ${m.classes.join("/")})` : ""}`, m.since && `since ${fmtDate(m.since)}`, !m.active && "no longer current"].filter(Boolean).join(", ")
+                      : null
+                  }
+                />
+              ))}
+              <Detail label="License holders" value={[...new Set(c.markets.flatMap((m) => m.holders))].map(holderName).join(", ")} />
               <Detail label="Website check" value={c.website_basis ?? (c.website_checked_at ? "No matching website found" : null)} />
               <Detail label="First seen" value={fmtDate(c.first_seen_at)} />
             </dl>
@@ -172,7 +183,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           ) : (
             <Section title="Evidence">
               <p className="muted text-[13px]">
-                No run has checked this company yet. <Link href={`/?market=${encodeURIComponent(new URLSearchParams({ q: c.display_name }).toString())}`}>Start a run for it</Link> to read its website and look for figures.
+                No run has checked this company yet. <Link href={`/?market=${encodeURIComponent(new URLSearchParams({ q: c.display_name, market: c.markets[0]?.market ?? DEFAULT_MARKET }).toString())}`}>Start a run for it</Link> to read its website and look for figures.
               </p>
             </Section>
           )}
@@ -200,7 +211,7 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
   );
 }
 
-function Detail({ label, value }: { label: string; value: string | null | undefined }) {
+function Detail({ label, value }: { label: string; value: React.ReactNode }) {
   if (!value) return null;
   return (
     <div className="grid grid-cols-[104px_1fr] gap-3 py-1.5">

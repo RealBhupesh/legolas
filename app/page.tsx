@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { US_STATES } from "@/lib/geo";
+import { marketDef } from "@/lib/market/markets";
 import { describeFilters, marketFiltersFromParams } from "@/lib/market/filters";
 import { METRICS, OWNERSHIP_PREFS, OWNERSHIP_TYPES, type Criteria } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "./api-client";
@@ -204,7 +205,7 @@ export default function SearchPage() {
     setMarket({ query, summary: describeFilters(f), total: null, cap: null });
     const fmt = (v: number) => `$${+(v / 1e6).toFixed(1)}M`;
     const size = f.revenueMin && f.revenueMax ? `, ${fmt(f.revenueMin)} to ${fmt(f.revenueMax)} revenue` : f.revenueMin ? `, over ${fmt(f.revenueMin)} revenue` : f.revenueMax ? `, under ${fmt(f.revenueMax)} revenue` : "";
-    setThesis(`Texas HVAC contractors${size}`);
+    setThesis(`${marketDef(f.market!).title}${size}`);
     fetch(`/api/market?${query}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => d && setMarket((m) => m && { ...m, total: d.total, cap: d.run_cap }))

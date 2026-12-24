@@ -1,3 +1,5 @@
+import { isMarket, marketDef } from "./market/markets";
+
 // Client-safe: the pages, the weekly update and its Slack and email text all word changes the same way.
 
 export function titleCase(s: string): string {
@@ -18,7 +20,10 @@ export const holderName = holder;
 export function describeEvent(kind: string, d: Record<string, unknown>): string {
   switch (kind) {
     case "market.joined":
-      return d.returned ? "Licensed again after lapsing" : `New to the list with ${plural(list(d.licenses).length, "license")}`;
+      {
+      const where = isMarket(d.market) && d.market !== "tx-hvac" ? `the ${marketDef(d.market).short} list` : "the list";
+      return d.returned ? "Licensed again after lapsing" : `New to ${where} with ${plural(list(d.licenses).length, "license")}`;
+    }
     case "market.left":
       return "No longer holds a current license";
     case "license.transferred": {

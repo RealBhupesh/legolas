@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { insertMany, newId, type Db } from "../db";
 import { normalizeName } from "../text";
 import type { EstimatedSize, MarginBenchmark } from "../types";
-import { distinctiveName, TX_HVAC } from "./import";
+import { distinctiveName } from "./import";
+import { DEFAULT_MARKET, MARKET_IDS, marketDef, type MarketId, type Trade } from "./markets";
 import { PPP_SOURCE, type PppLoan } from "./ppp";
 
 /**
@@ -20,16 +21,17 @@ import { PPP_SOURCE, type PppLoan } from "./ppp";
  * Estimates are never facts: they live in their own table and their own scoring tier.
  */
 
-/** Industry benchmark for NAICS 238220 (plumbing, heating and air-conditioning contractors). */
-export const SIZE_BENCHMARK = {
-  /** Payroll as a share of revenue: about $298B receipts (2022) against $84–90B payroll. */
-  payrollShareLow: 0.25,
-  payrollShareHigh: 0.35,
-  /** Revenue per employee: $298B ÷ 1.18M employees ≈ $253k (2022). */
-  revenuePerEmployeeLow: 200_000,
-  revenuePerEmployeeHigh: 300_000,
-  source: "U.S. Census Bureau, NAICS 238220: 2022 Economic Census receipts and employees; 2023 County Business Patterns payroll",
-  source_url: "https://data.census.gov/profile/238220_-_Plumbing,_heating,_and_air-conditioning_contractors?g=010XX00US&codeset=naics%7E238220",
+/**
+ * Industry ratios, U.S. totals. Plumbing and HVAC (NAICS 238220): $298B receipts and 1.17M
+ * employees in 2022, payroll $80B in 2022 and $90B in 2023. Electrical (238210): $249B and 0.97M,
+ * payroll $69B and $78B. Both come to 27–31% of receipts and about $255k per employee, so one
+ * pair of ranges covers both.
+ */
+const RATIOS = { payrollShareLow: 0.25, payrollShareHigh: 0.35, revenuePerEmployeeLow: 200_000, revenuePerEmployeeHigh: 300_000 };
+const census = (naics: string) => `U.S. Census Bureau, NAICS ${naics}: 2022 Economic Census receipts and employees; 2023 County Business Patterns payroll`;
+export const SIZE_BENCHMARKS: Record<Trade, typeof RATIOS & { source: string; source_url: string }> = {
+  hvac: { ...RATIOS, source: census("238220"), source_url: "https://data.census.gov/profile/238220_-_Plumbing,_heating,_and_air-conditioning_contractors?g=010XX00US&codeset=naics%7E238220" },
+  electrical: { ...RATIOS, source: census("238210"), source_url: "https://data.census.gov/profile?g=010XX00US&codeset=naics%7E238210" },
 };
 export const PPP_PAYROLL_MULTIPLE = 12 / 2.5;
 /** Self-employed (Schedule C) first-draw maximum: $100k ÷ 12 × 2.5. */
@@ -61,7 +63,7 @@ const num = (s: string | undefined) => {
 const round = (v: number, to = 1000) => Math.round(v / to) * to;
 
 /** Estimate from the company's own PPP loans, or null if none is usable. */
-export function pppEstimate(companyId: string, loans: PppLoan[]): SizeEstimate | null {
+export function pppEstimate(companyId: string, loans: PppLoan[], trade: Trade = "hvac"): SizeEstimate | null {
   const usable = loans
     .map((l) => ({ l, amount: Math.max(num(l.InitialApprovalAmount), num(l.CurrentApprovalAmount)) }))
     .filter((x) => x.amount >= 1000);
@@ -74,7 +76,7 @@ export function pppEstimate(companyId: string, loans: PppLoan[]): SizeEstimate |
   const flags: string[] = [];
   if (amount >= 20_000 && amount <= SCHEDULE_C_CAP + 1 && (jobs ?? 1) <= 1) flags.push("at the self-employed loan cap: payroll at least this");
   if (jobs && payroll / jobs >= PER_EMPLOYEE_CAP * 0.99) flags.push("at the $100k-per-employee cap: payroll at least this");
-  const b = SIZE_BENCHMARK;
+  const b = SIZE_BENCHMARKS[l.NAICSCode?.startsWith("23821") ? "electrical" : l.NAICSCode?.startsWith("23822") ? "hvac" : trade];
   let low = round(payroll / b.payrollShareHigh);
   let high = round(payroll / b.payrollShareLow);
   let crossCheck: string | null = null;
@@ -145,6 +147,9 @@ export const FEATURE_NAMES = ["intercept", "log licenses", "class A license", "l
 export function features(s: SizeSignals): number[] {
   const age = s.formed_on ? Math.max(0, 2020 - Number(s.formed_on.slice(0, 4))) / 10 : 0;
   const et = s.entity_type;
+  // Texas files codes, Washington words.
+  const llc = et === "CL" || et === "Limited Liability Company";
+  const corp = et === "CT" || et === "Corporation";
   return [
     1,
     Math.log(Math.max(1, s.licenses)),
@@ -152,9 +157,9 @@ export function features(s: SizeSignals): number[] {
     Math.log(Math.max(1, s.holders)),
     s.formed_on ? 1 : 0,
     age,
-    et === "CL" ? 1 : 0,
-    et === "CT" ? 1 : 0,
-    et && et !== "CL" && et !== "CT" ? 1 : 0,
+    llc ? 1 : 0,
+    corp ? 1 : 0,
+    et && !llc && !corp ? 1 : 0,
     s.has_website ? 1 : 0,
   ];
 }
@@ -249,11 +254,11 @@ export function fitAndCheck(rows: Array<{ signals: SizeSignals; payroll: number 
   };
 }
 
-export function modelEstimate(s: SizeSignals, fit: ModelFit): SizeEstimate {
+export function modelEstimate(s: SizeSignals, fit: ModelFit, market: MarketId = DEFAULT_MARKET): SizeEstimate {
   const p = dot(fit.coef, features(s));
   const payLow = Math.exp(p + fit.residualLow);
   const payHigh = Math.exp(p + fit.residualHigh);
-  const b = SIZE_BENCHMARK;
+  const b = SIZE_BENCHMARKS[marketDef(market).trade];
   return {
     company_id: s.id,
     method: "model",
@@ -264,7 +269,7 @@ export function modelEstimate(s: SizeSignals, fit: ModelFit): SizeEstimate {
     employees: null,
     basis_year: 2020,
     detail: {
-      formula: `Payroll predicted from licenses, age, entity type and website (fitted on ${fit.nTrain} Texas HVAC firms with PPP loans); ÷ payroll share ${b.payrollShareLow * 100}–${b.payrollShareHigh * 100}% of revenue`,
+      formula: `Payroll predicted from licenses, age, entity type and website (fitted on ${fit.nTrain} ${marketDef(market).short} firms with PPP loans); ÷ payroll share ${b.payrollShareLow * 100}–${b.payrollShareHigh * 100}% of revenue`,
       inputs: { licenses: s.licenses, class_a: s.class_a, holders: s.holders, formed_on: s.formed_on, entity_type: s.entity_type, website: s.has_website },
       check: `${Math.round(fit.within50 * 100)}% of ${fit.nTest} held-back firms within ±50% (guessing the median: ${Math.round(fit.baselineWithin50 * 100)}%)`,
       benchmark: { source: b.source, source_url: b.source_url },
@@ -278,20 +283,14 @@ export interface SizeStats {
   ppp: number;
   modeled: number;
   skipped_sole_proprietors: number;
-  model: Omit<ModelFit, "coef"> | null;
+  models: Partial<Record<MarketId, Omit<ModelFit, "coef">>>;
 }
 
 export async function computeSizeEstimates(db: Db, log: (l: string) => void = () => {}): Promise<SizeStats> {
-  const cos = await db.query<{
-    id: string;
-    identity_keys: Record<string, unknown>;
-    formed_on: string | Date | null;
-    entity_type: string | null;
-    primary_domain: string | null;
-  }>(
-    `SELECT c.id, c.identity_keys, c.formed_on, c.entity_type, c.primary_domain FROM companies c
-     JOIN market_members m ON m.company_id=c.id AND m.market=$1`,
-    [TX_HVAC],
+  const members = await db.query<Omit<SizeSignals, "formed_on"> & { market: string; formed_on: string | null }>(
+    `SELECT c.id, m.market, GREATEST(m.license_count, 1) AS licenses, m.classes ? 'A' AS class_a, jsonb_array_length(m.holders) AS holders,
+            COALESCE(c.formed_on, m.licensed_since)::text AS formed_on, c.entity_type, c.primary_domain IS NOT NULL AS has_website, c.sole_proprietor
+     FROM companies c JOIN market_members m ON m.company_id=c.id`,
   );
   const loans = await db.query<{ company_id: string; data: PppLoan }>(
     `SELECT cs.company_id, r.data FROM company_sources cs
@@ -302,50 +301,45 @@ export async function computeSizeEstimates(db: Db, log: (l: string) => void = ()
   const loansBy = new Map<string, PppLoan[]>();
   for (const r of loans.rows) loansBy.set(r.company_id, [...(loansBy.get(r.company_id) ?? []), r.data]);
 
-  const signals = cos.rows.map((c): SizeSignals => {
-    const k = c.identity_keys ?? {};
-    const formed = c.formed_on instanceof Date ? c.formed_on.toISOString().slice(0, 10) : c.formed_on;
-    return {
-      id: c.id,
-      licenses: Array.isArray(k.tx_ac_licenses) ? k.tx_ac_licenses.length : 1,
-      class_a: Array.isArray(k.tx_ac_classes) && (k.tx_ac_classes as string[]).includes("A"),
-      holders: Array.isArray(k.tx_ac_license_holders) ? k.tx_ac_license_holders.length : 1,
-      formed_on: formed ?? null,
-      entity_type: c.entity_type,
-      has_website: !!c.primary_domain,
-      sole_proprietor: k.sole_proprietor === true,
-    };
-  });
-
-  const estimates: SizeEstimate[] = [];
-  const training: Array<{ signals: SizeSignals; payroll: number }> = [];
-  for (const s of signals) {
-    const e = pppEstimate(s.id, loansBy.get(s.id) ?? []);
-    if (!e) continue;
-    estimates.push(e);
-    const floor = ((e.detail.flags as string[]) ?? []).some((f) => f.includes("at least"));
-    if (!floor && !s.sole_proprietor && e.payroll) training.push({ signals: s, payroll: e.payroll });
-  }
-  const fit = fitAndCheck(training);
-  if (fit) {
-    log(
-      `size model: ${Math.round(fit.within50 * 100)}% of ${fit.nTest} held-back firms within ±50% (median guess ${Math.round(fit.baselineWithin50 * 100)}%), range covers ${Math.round(fit.coverage * 100)}%`,
-    );
-  } else log(`size model: not enough firms with PPP loans to fit (${training.length})`);
-  const have = new Set(estimates.map((e) => e.company_id));
-  let sole = 0;
-  if (fit?.passed) {
-    for (const s of signals) {
-      if (have.has(s.id)) continue;
-      if (s.sole_proprietor) {
-        sole++;
-        continue;
-      }
-      estimates.push(modelEstimate(s, fit));
+  // A firm in two markets gets one estimate, from its own loan when it has one.
+  const estimates = new Map<string, SizeEstimate>();
+  const byMarket = MARKET_IDS.map((market) => ({ market, rows: members.rows.filter((m) => m.market === market) })).filter((m) => m.rows.length);
+  for (const { market, rows } of byMarket)
+    for (const s of rows) {
+      const e = estimates.has(s.id) ? null : pppEstimate(s.id, loansBy.get(s.id) ?? [], marketDef(market).trade);
+      if (e) estimates.set(s.id, e);
     }
+  const models: SizeStats["models"] = {};
+  const sole = new Set<string>();
+  for (const { market, rows } of byMarket) {
+    const training = rows.flatMap((s) => {
+      const e = estimates.get(s.id);
+      if (e?.method !== "ppp" || !e.payroll || s.sole_proprietor || (e.detail.flags as string[]).some((f) => f.includes("at least"))) return [];
+      return [{ signals: s, payroll: e.payroll }];
+    });
+    const fit = fitAndCheck(training);
+    if (!fit) {
+      log(`size model for ${market}: not enough firms with PPP loans to fit (${training.length})`);
+      continue;
+    }
+    log(
+      `size model for ${market}: ${Math.round(fit.within50 * 100)}% of ${fit.nTest} held-back firms within ±50% (median guess ${Math.round(fit.baselineWithin50 * 100)}%), range covers ${Math.round(fit.coverage * 100)}%`,
+    );
+    if (fit.passed)
+      for (const s of rows) {
+        if (estimates.has(s.id)) continue;
+        if (s.sole_proprietor) sole.add(s.id);
+        else estimates.set(s.id, modelEstimate(s, fit, market));
+      }
+    const { coef, ...rest } = fit;
+    models[market] = rest;
+    await db.query(
+      `INSERT INTO size_models (id, market, n_train, n_test, within_50, baseline_within_50, range_coverage, passed, detail) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [newId("sm_"), market, fit.nTrain, fit.nTest, fit.within50, fit.baselineWithin50, fit.coverage, fit.passed, JSON.stringify({ ...rest, coefficients: Object.fromEntries(FEATURE_NAMES.map((n, i) => [n, coef[i]])) })],
+    );
   }
 
-  await db.query(`DELETE FROM size_estimates WHERE company_id IN (SELECT company_id FROM market_members WHERE market=$1)`, [TX_HVAC]);
+  const all = [...estimates.values()];
   await insertMany(
     db,
     "size_estimates",
@@ -353,24 +347,24 @@ export async function computeSizeEstimates(db: Db, log: (l: string) => void = ()
       company_id: "text", method: "text", confidence: "text", revenue_low: "float8", revenue_high: "float8",
       payroll: "float8", employees: "int", basis_year: "int", detail: "jsonb",
     },
-    estimates.map((e) => ({ ...e })),
+    all.map((e) => ({ ...e })),
+    `ON CONFLICT (company_id) DO UPDATE SET method=EXCLUDED.method, confidence=EXCLUDED.confidence, revenue_low=EXCLUDED.revenue_low, revenue_high=EXCLUDED.revenue_high,
+       payroll=EXCLUDED.payroll, employees=EXCLUDED.employees, basis_year=EXCLUDED.basis_year, detail=EXCLUDED.detail, computed_at=now()`,
+  );
+  await db.query(
+    `DELETE FROM size_estimates e WHERE EXISTS (SELECT 1 FROM market_members m WHERE m.company_id = e.company_id)
+       AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) AS k(id) WHERE k.id = e.company_id)`,
+    [all.map((e) => e.company_id)],
   );
   await db.exec("ANALYZE size_estimates");
-  if (fit) {
-    const { coef, ...rest } = fit;
-    await db.query(
-      `INSERT INTO size_models (id, market, n_train, n_test, within_50, baseline_within_50, range_coverage, passed, detail) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-      [newId("sm_"), TX_HVAC, fit.nTrain, fit.nTest, fit.within50, fit.baselineWithin50, fit.coverage, fit.passed, JSON.stringify({ ...rest, coefficients: Object.fromEntries(FEATURE_NAMES.map((n, i) => [n, coef[i]])) })],
-    );
-  }
   const stats: SizeStats = {
-    companies: signals.length,
-    ppp: estimates.filter((e) => e.method === "ppp").length,
-    modeled: estimates.filter((e) => e.method === "model").length,
-    skipped_sole_proprietors: sole,
-    model: fit ? (({ coef: _c, ...r }) => r)(fit) : null,
+    companies: new Set(members.rows.map((m) => m.id)).size,
+    ppp: all.filter((e) => e.method === "ppp").length,
+    modeled: all.filter((e) => e.method === "model").length,
+    skipped_sole_proprietors: sole.size,
+    models,
   };
-  log(`size estimates done: ${JSON.stringify({ ...stats, model: undefined })}`);
+  log(`size estimates done: ${JSON.stringify({ ...stats, models: undefined })}`);
   return stats;
 }
 

@@ -10,7 +10,7 @@ Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". Th
 
 - **New search** (`/`): describe what you want to buy, check the criteria that were read from it, then start. **Reuse** on any run starts a new one from the same criteria without paying to read the thesis again.
 - **Run** (`/runs/<id>`): results fill in as each company is checked, beside a live activity log and the cost so far. Click a company for its evidence; `j` and `k` move to the next and previous one, `Esc` closes.
-- **Market** (`/market`): every licensed Texas HVAC contractor, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
+- **Market** (`/market`): every licensed HVAC or electrical contractor in Texas and Washington, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
 - **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
 - **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner.
 - **Updates** (`/updates`): every Monday, what changed for your pipeline and which companies newly show strong sale signals. Can also go to Slack and email.
@@ -136,21 +136,34 @@ No company reached Confirmed match: none of these small private firms publishes 
 
 A website only counts as a company's own domain if its homepage names the company. In testing, the candidate step guessed couple.com (a dating app) for a Chicago produce wholesaler. That pairing is now rejected and flagged, and the site's text no longer counts as company-reported.
 
-## The Texas HVAC market
+## The markets
 
-The **Market** page lists every company holding a current Texas A/C contractor license, so a search starts from the whole market instead of whatever a web search happens to return. It is built from free public data on data.texas.gov:
+The **Market** page lists every company holding a current state license, so a search starts from the whole market instead of whatever a web search happens to return. **Switch market** moves between them. Each is built from free public data:
 
-1. **Licenses** (TDLR, dataset `7358-krk7`): every current A/C Contractor license, about 20,500. Each record names the license holder, the business, its county, the license class (A: unlimited, B: up to 25 tons) and the expiry. The public file has no addresses or phone numbers.
-2. **Companies**: licenses are grouped by normalized business name plus county, about 19,700 companies. Licenses filed under the holder's own name are marked as sole proprietors. About 1,400 licensees list no Texas county ("Out of state").
-3. **State registry** (Comptroller franchise taxpayers, dataset `9cir-efmm`): adds address, city, zip, Secretary of State charter date, entity type and sometimes a NAICS code. A registry record is linked only on an exact normalized name (legal suffixes ignored), in the same county. A different county is accepted only for a distinctive name that no other licensed business shares and only one taxpayer has. One registry record links to one company at most. Anything else stays unlinked. Many small HVAC shops are assumed names or sole proprietors that never file franchise tax, so most companies have no registry record.
-4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one only if it names the company, is about HVAC work and points to Texas. Each check's reason is stored and shown. Admins run it in batches from the Market page.
+| Market | Source | Companies on 24 December 2026 | Also gives |
+| --- | --- | --- | --- |
+| Texas HVAC | TDLR A/C contractor licenses (data.texas.gov `7358-krk7`) | 19,710 | license holder, class (A: unlimited, B: up to 25 tons) |
+| Texas electrical | TDLR electrical contractor licenses (same file) | 13,972 | phone, address |
+| Washington HVAC | L&I contractors with an HVAC specialty (data.wa.gov `m8qx-ubtq`) | 1,192 | principal, phone, address, first licensed date |
+| Washington electrical | L&I electrical contractor licenses (same file) | 4,731 | principal, phone, address, first licensed date |
+
+The Washington HVAC list is incomplete: many firms there do HVAC work under a general contractor registration, which doesn't say so.
+
+How a market is built:
+
+1. **Licenses**: every current license is fetched from the state's portal.
+2. **Companies**: licenses are grouped by normalized business name plus county (city in Washington). A firm licensed in both trades is one company in two markets, with one page, pipeline card and history. Licenses filed under a person's own name are marked as sole proprietors.
+3. **State registry**, Texas only (Comptroller franchise taxpayers, dataset `9cir-efmm`): adds address, city, zip, Secretary of State charter date, entity type and sometimes a NAICS code. A registry record is linked only on an exact normalized name (legal suffixes ignored), in the same county. A different county is accepted only for a distinctive name that no other licensed business shares and only one taxpayer has. One registry record links to one company at most. Anything else stays unlinked. Many small shops are assumed names or sole proprietors that never file franchise tax, so most companies have no registry record.
+4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one only if it names the company, is about the market's trade and points to its state. Each check's reason is stored and shown. Admins run it in batches from the Market page.
 
 Raw records go into `source_records`, append-only: a new row only when a record's content changes. Each re-import is also compared with the one before, and what changed is written to `company_events`: `market.joined`, `market.left`, `license.transferred`, `license.count_changed` and `license.holders_changed`. The first import reports nothing, because there is nothing to compare it with. `company_sources` records which outside record belongs to which company and why.
 
 ```bash
-npm run market -- --import         # free, one to four minutes; same code as the Market page button
-npm run market -- --websites 50    # one paid search per company, under the daily caps
+npm run market -- --import tx-hvac                  # free, under a minute; or tx-electrical, wa-hvac, wa-electrical, all
+npm run market -- --websites 50 --market tx-hvac    # one paid search per company, under the daily caps
 ```
+
+To add a state, describe the market in `lib/market/markets.ts` and write a function that turns its rows into `LicenseRecord`s, as `lib/market/washington.ts` does.
 
 Set `SOCRATA_APP_TOKEN` (free from data.texas.gov) to avoid the portal's anonymous rate limits.
 
@@ -160,7 +173,7 @@ Most of these firms never publish revenue, so the Market can also be ranked by s
 
 | Signal | Points |
 | --- | --- |
-| In business 15 / 20 / 30 years or more (state charter date) | 10 / 20 / 30 |
+| In business 15 / 20 / 30 years or more (state charter date, or oldest current license) | 10 / 20 / 30 |
 | Holds one of the lowest-numbered 10% / 5% of licenses | 15 / 25 |
 | License holder changed in the last year | 20 |
 | Every license expired 30 days to a year ago | 15 |
@@ -169,13 +182,13 @@ Most of these firms never publish revenue, so the Market can also be ranked by s
 | Fewer licenses than a year ago | 10 |
 | Its own pages say it is independently owned | 10 |
 
-25 points is "some" and 45 is "strong". A company gets a caution instead when a run found it already has a corporate owner, it took over another firm's license in the last year, its licenses expired over a year ago, or its name is a church's, school's or public body's. On 24 December 2026, 442 of 19,710 companies were strong and 1,834 were some.
+25 points is "some" and 45 is "strong". A company gets a caution instead when a run found it already has a corporate owner, it took over another firm's license in the last year, its licenses expired over a year ago, or its name is a church's, school's or public body's. On 24 December 2026, 442 of the 19,710 Texas HVAC companies were strong and 1,834 were some.
 
 A signal doesn't mean a company is for sale. The weights are our judgment and have not been tested against real sales. The code never guesses anyone's age.
 
 ### Weekly updates
 
-Every Monday at 13:00 UTC a worker refreshes the license records and stores one update for the team on `/updates`. If the server was off on Monday, it catches up when it starts. If the state's portal is down, the update still goes out and says its records are older. An admin can switch the schedule off on that page.
+Every Monday at 13:00 UTC a worker refreshes the license records of every market you have loaded and stores one update for the team on `/updates`. If the server was off on Monday, it catches up when it starts. If the state's portal is down, the update still goes out and says its records are older. An admin can switch the schedule off on that page.
 
 To send updates out, set `SLACK_WEBHOOK_URL` (one channel for the team) or `SMTP_URL` and `EMAIL_FROM` (people tick "Email me each week" themselves), plus `APP_URL` for links, on both the web server and the worker. **Send a test** checks the setup. Nothing is sent in a week without pipeline changes or new strong signals. Each person gets one copy: a failed delivery is retried for about an hour, only for those it didn't reach.
 
@@ -183,18 +196,18 @@ To send updates out, set `SLACK_WEBHOOK_URL` (one channel for the team) or `SMTP
 
 Most of these firms publish no figures, so the Market page estimates size where public records allow, always as a range with its method beside it. An estimate is never a fact: it lives in `size_estimates`, never appears as "source states", and a verified reported figure always wins over it.
 
-- **Own PPP loan** (SBA's public loan-level file, data as of 30 September 2024). A 2020–21 loan was 2.5 × average monthly payroll, so payroll ≈ loan × 12 ÷ 2.5. Revenue = payroll ÷ 25–35%, the payroll share of revenue for NAICS 238220 (Census: about $298B receipts in 2022 against $84–90B payroll). Reported jobs × $200k–$300k revenue per employee is the cross-check. When the two methods are within 3× of each other, the range spans both. Beyond 3×, the self-reported job count is set aside and flagged. Loans at the $100k-per-employee or self-employed cap are flagged as floors. It describes 2019–20, not today.
-- **Linking loans**: exact normalized name in the same county, filed under a construction, repair or HVAC-wholesale industry code. A person-named firm or a loan in another county links only when the loan was filed as plumbing/HVAC (23822x) and the name is distinctive. SBA redacts individuals' names, so most one-person shops have no loan on file.
-- **Model** for firms without a loan: log payroll regressed on license count, class A, holders, registry date and age, entity type and website, fitted on four-fifths of the PPP firms and checked on the held-back fifth. It is used only if 70% of held-back estimates land within ±50%. On the first run it scored 26–29%, no better than guessing the median for everyone (27–29%). These signals do not predict size, so it produces no estimates. Each check is kept in `size_models`.
+- **Own PPP loan** (SBA's public loan-level file, data as of 30 September 2024). A 2020–21 loan was 2.5 × average monthly payroll, so payroll ≈ loan × 12 ÷ 2.5. Revenue = payroll ÷ 25–35%, about the payroll share of revenue for both trades (Census, 2022: $80B of $298B for plumbing and HVAC, $69B of $249B for electrical). Reported jobs × $200k–$300k revenue per employee is the cross-check. When the two methods are within 3× of each other, the range spans both. Beyond 3×, the self-reported job count is set aside and flagged. Loans at the $100k-per-employee or self-employed cap are flagged as floors. It describes 2019–20, not today.
+- **Linking loans**: exact normalized name in the same county (city in Washington), filed under a construction, repair or HVAC-wholesale industry code. A person-named firm or a loan in another county links only when the loan was filed under the firm's own trade (23822x plumbing and HVAC, 23821x electrical) and the name is distinctive. SBA redacts individuals' names, so most one-person shops have no loan on file.
+- **Model**, fitted per market, for firms without a loan: log payroll regressed on license count, class A, holders, registry date and age, entity type and website, fitted on four-fifths of the PPP firms and checked on the held-back fifth. It is used only if 70% of held-back estimates land within ±50%. On the first Texas HVAC run it scored 26–29%, no better than guessing the median for everyone (27–29%). These signals do not predict size, so it produces no estimates. Each check is kept in `size_models`.
 
 In the fit score, an estimate in the thesis metric that overlaps the target is its own tier: 6 of 35 size points and **Possible match**, with the reason naming the method and how the run's company was linked (same record, same website, or a distinctive name held by one licensed company). An estimate outside the target earns 0 and leaves the company in Needs checking with that reason. EBITDA theses use an estimate only when `margin_benchmarks` has a sourced row for the industry.
 
 ```bash
-npm run market -- --ppp      # free: streams SBA's 13 PPP files (about 5.2 GB, 20–25 minutes), keeps Texas HVAC loans, then estimates
+npm run market -- --ppp      # free: streams SBA's 13 PPP files (about 5.2 GB, 20–25 minutes), keeps loans to these trades and companies, then estimates
 npm run market -- --sizes    # free: re-link stored loans and recompute estimates in seconds (also runs after every license import)
 ```
 
-First results (26 November 2026): 11,468,210 loans scanned, 9,735 Texas HVAC loans kept, 2,195 linked to 1,711 companies. That's 9% of the 18,231 business-named firms. 703 of them have an estimate overlapping $2M–10M revenue. In a hand-checked sample of 30 links, three were wrong or doubtful: two common personal names filed under other trades, and a same-name repair shop in another city. The rules above now reject all three.
+Loading PPP loans covers the markets loaded at that moment; load them again after adding one. First results, Texas HVAC only (26 November 2026): 11,468,210 loans scanned, 9,735 Texas HVAC loans kept, 2,195 linked to 1,711 companies. That's 9% of the 18,231 business-named firms. 703 of them have an estimate overlapping $2M–10M revenue. In a hand-checked sample of 30 links, three were wrong or doubtful: two common personal names filed under other trades, and a same-name repair shop in another city. The rules above now reject all three.
 
 ### Runs from a Market filter
 
@@ -233,21 +246,11 @@ Companies are permanent records shared by every run, matched on their own websit
 - Currency is USD only when the quote shows "$" on a US page. Other currencies are kept as written and never converted.
 - Entity matching is a heuristic. On the company's own domain it accepts quotes that don't name another business.
 - Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
-- Size estimates cover only the 9% of firms with a linked PPP loan, and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
-- Size estimates reach a run only when the run's company is a Texas license holder (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
+- Size estimates cover only firms with a linked PPP loan (9% of Texas HVAC firms; not yet measured for the other markets), and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
+- Size estimates reach a run only when the run's company is a license holder in a loaded market (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
 - License changes are only as good as the grouping: a business that renames itself or changes county shows up as one company lapsing and another taking over its license.
 - Notes, stages, owners and saved views are shared by everyone who can sign in. People can delete only their own notes and views; admins can delete any.
 - The sign-in limit is per email, so someone who knows an email can lock it out for 15 minutes at a time.
-
-## Changes from PLAN.md
-
-- **Scores live on `run_companies`**, not `companies`, because a score depends on the run's criteria. Companies are shared across runs by domain and name.
-- **One active batch per run** uses a conditional `UPDATE` lease instead of a transaction-held row lock, so a 240-second batch doesn't hold a database connection.
-- **Groq and Tavily instead of Claude's web tools.** gpt-oss on Groq cannot fetch pages, and its built-in browser search returns snippets, not URLs, and cannot be combined with structured outputs. So search goes to Tavily and the code fetches pages itself. Verification is unchanged: it still checks quotes against text the code fetched and stored. The plan's Claude-specific spike checks (forced `tool_choice`, structured output alongside web search) are replaced by a Groq equivalent: browser search plus `response_format` should return 400.
-- **Reasoning**: gpt-oss reasoning tokens count against `max_completion_tokens`, so those limits are larger than in PLAN.md (parse 3,000, extract 10,000). Reasoning text is not requested (`include_reasoning: false`). Extraction runs at `reasoning_effort: medium`, other calls at `low`.
-- **Source types the model suggests** (when code has no rule for a page) are flagged and capped at the 15-point size case, so they can never reach Confirmed match.
-- **Embedded PGlite** is the default database so the app runs with no setup. `DATABASE_URL` switches to a regular Postgres.
-- **Refusals and schema failures** (Groq returns HTTP 400 when output fails the strict schema) count as a failed extraction, as PLAN.md specifies.
 
 ## License
 

@@ -246,11 +246,8 @@ ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_checked_at timestamptz;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS website_match jsonb;
 CREATE UNIQUE INDEX IF NOT EXISTS companies_market_key ON companies (market_key) WHERE market_key IS NOT NULL;
 -- Derived from identity_keys by Postgres itself, so the Market list filters and sorts without parsing JSON.
-ALTER TABLE companies ADD COLUMN IF NOT EXISTS license_count int
-  GENERATED ALWAYS AS (jsonb_array_length(COALESCE(identity_keys->'tx_ac_licenses', '[]'::jsonb))) STORED;
 ALTER TABLE companies ADD COLUMN IF NOT EXISTS sole_proprietor boolean
   GENERATED ALWAYS AS (COALESCE((identity_keys->>'sole_proprietor')::boolean, false)) STORED;
-CREATE INDEX IF NOT EXISTS companies_market_order ON companies (license_count DESC, formed_on, display_name, id);
 CREATE INDEX IF NOT EXISTS companies_name_norm ON companies (name_norm);
 CREATE INDEX IF NOT EXISTS run_companies_company ON run_companies (company_id);
 ALTER TABLE pages ALTER COLUMN run_id DROP NOT NULL;
@@ -341,4 +338,32 @@ CREATE TABLE IF NOT EXISTS password_resets (
   user_id text NOT NULL REFERENCES users(id),
   expires_at timestamptz NOT NULL
 );
+
+-- Several markets. What a license says belongs to the company's place in that market, so one firm
+-- can hold licenses in two trades. Databases from before keep their Texas HVAC details.
+ALTER TABLE companies ADD COLUMN IF NOT EXISTS phone text;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS licenses jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS holders jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS classes jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS license_count int NOT NULL DEFAULT 0;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS expires_on date;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS licensed_since date;
+WITH moved AS (
+  UPDATE companies SET identity_keys = identity_keys - 'market' - 'tx_ac_licenses' - 'tx_ac_license_holders' - 'tx_ac_classes' - 'tx_ac_expires',
+         market_key = 'tx|' || substr(market_key, 9)
+  WHERE market_key LIKE 'tx-hvac|%' RETURNING id
+)
+UPDATE market_members m SET licenses = COALESCE(k.v->'tx_ac_licenses', '[]'::jsonb), holders = COALESCE(k.v->'tx_ac_license_holders', '[]'::jsonb),
+       classes = COALESCE(k.v->'tx_ac_classes', '[]'::jsonb), license_count = jsonb_array_length(COALESCE(k.v->'tx_ac_licenses', '[]'::jsonb)),
+       expires_on = (k.v->>'tx_ac_expires')::date
+FROM moved JOIN LATERAL (SELECT c.identity_keys AS v FROM companies c WHERE c.id = moved.id) k ON true
+WHERE m.company_id = moved.id AND m.market = 'tx-hvac';
+DROP INDEX IF EXISTS companies_market_order;
+ALTER TABLE companies DROP COLUMN IF EXISTS license_count;
+-- Copies of company details, so one index holds the Market's default order. Refreshed by each import.
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS name text;
+ALTER TABLE market_members ADD COLUMN IF NOT EXISTS started_on date;
+UPDATE market_members m SET name = c.display_name, started_on = COALESCE(c.formed_on, m.licensed_since) FROM companies c WHERE c.id = m.company_id AND m.name IS NULL;
+CREATE INDEX IF NOT EXISTS market_members_order ON market_members (market, license_count DESC, started_on, name, company_id) WHERE active;
+CREATE INDEX IF NOT EXISTS market_members_company ON market_members (company_id);
 `;

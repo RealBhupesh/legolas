@@ -1,18 +1,21 @@
 /**
- * Texas public records for the HVAC market, from the state's open-data portal (Socrata):
+ * Texas public records, from the state's open-data portal (Socrata):
  *  - TDLR "All Licenses" (7358-krk7): every current license. A/C Contractor licenses name the
- *    license holder, the business, its county, the license class and expiry. The public file
- *    has no addresses or phone numbers.
+ *    license holder, the business, its county, the license class and expiry, but no address or
+ *    phone number. Electrical Contractor licenses name only the business, with both.
  *  - Comptroller "Active Franchise Taxpayers" (9cir-efmm): incorporated businesses with address,
  *    charter date, entity type and (sometimes) NAICS code. County is a code: the county's
  *    position in the alphabetical list below (15 = Bexar, 101 = Harris).
  */
 import { mapPool } from "../pool";
+import type { Trade } from "./markets";
+import type { LicenseRecord } from "./records";
 
 const PORTAL = "https://data.texas.gov/resource";
 export const TDLR_DATASET = "7358-krk7";
 export const FRANCHISE_DATASET = "9cir-efmm";
-export const TDLR_SOURCE = "tx_tdlr_ac_contractor";
+export const TDLR_SOURCE: Record<Trade, string> = { hvac: "tx_tdlr_ac_contractor", electrical: "tx_tdlr_electrical_contractor" };
+const LICENSE_TYPE: Record<Trade, string> = { hvac: "A/C Contractor", electrical: "Electrical Contractor" };
 export const FRANCHISE_SOURCE = "tx_comptroller_franchise";
 
 /**
@@ -72,6 +75,9 @@ export interface LicenseRow {
   license_expiration_date_mmddccyy?: string;
   mailing_address_county?: string;
   continuing_education_flag?: string;
+  business_address_line1?: string;
+  business_city_state_zip?: string;
+  business_telephone?: string;
 }
 
 export interface FranchiseRow {
@@ -90,8 +96,8 @@ export interface FranchiseRow {
   _621111?: string; // NAICS code (the portal's column name)
 }
 
-async function soql<T>(dataset: string, params: Record<string, string>, timeoutMs = 120_000): Promise<T[]> {
-  const url = new URL(`${PORTAL}/${dataset}.json`);
+async function soql<T>(portal: string, dataset: string, params: Record<string, string>, timeoutMs = 120_000): Promise<T[]> {
+  const url = new URL(`${portal}/${dataset}.json`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   const headers: Record<string, string> = { accept: "application/json" };
   if (process.env.SOCRATA_APP_TOKEN) headers["X-App-Token"] = process.env.SOCRATA_APP_TOKEN;
@@ -101,7 +107,7 @@ async function soql<T>(dataset: string, params: Record<string, string>, timeoutM
     try {
       const res = await fetch(url, { headers, signal: ctrl.signal });
       if (res.ok) return (await res.json()) as T[];
-      if (attempt >= 3 || (res.status < 500 && res.status !== 429)) throw new Error(`data.texas.gov ${dataset} returned HTTP ${res.status}`);
+      if (attempt >= 3 || (res.status < 500 && res.status !== 429)) throw new Error(`${url.hostname} ${dataset} returned HTTP ${res.status}`);
     } catch (e) {
       if (attempt >= 3) throw e;
     } finally {
@@ -111,19 +117,43 @@ async function soql<T>(dataset: string, params: Record<string, string>, timeoutM
   }
 }
 
-/** Every current A/C Contractor license (about 20,000 rows), paged. */
-export async function fetchAcContractorLicenses(pageSize = 10_000): Promise<LicenseRow[]> {
-  const out: LicenseRow[] = [];
+/** Every row a filter matches, 10,000 at a time. */
+export async function soqlPages<T extends object>(portal: string, dataset: string, where: string, order: string, pageSize = 10_000): Promise<T[]> {
+  const out: T[] = [];
   for (let offset = 0; ; offset += pageSize) {
-    const page = await soql<LicenseRow>(TDLR_DATASET, {
-      $where: "license_type='A/C Contractor'",
-      $order: "license_number",
-      $limit: String(pageSize),
-      $offset: String(offset),
-    });
+    const page = await soql<T>(portal, dataset, { $where: where, $order: order, $limit: String(pageSize), $offset: String(offset) });
     out.push(...page.map(stripComputed));
     if (page.length < pageSize) return out;
   }
+}
+
+export const fetchTexas = (trade: Trade) => soqlPages<LicenseRow>(PORTAL, TDLR_DATASET, `license_type='${LICENSE_TYPE[trade]}'`, "license_number");
+
+export function texasRecord(r: LicenseRow): LicenseRecord {
+  const text = (s: string | undefined) => s?.replace(/\s+/g, " ").trim() || null;
+  const name = text(r.business_name) ?? text(r.owner_name);
+  const owner = text(r.owner_name);
+  // On an electrical license the "owner" is the firm itself.
+  const firmHeld = r.license_type === "Electrical Contractor";
+  const place = /^(.*?),? +([A-Z]{2}) +(\d{5})(?:-\d{4})?$/.exec(text(r.business_city_state_zip) ?? "");
+  const d = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(r.license_expiration_date_mmddccyy ?? "");
+  return {
+    id: r.license_number,
+    name,
+    holder: firmHeld ? null : owner,
+    area: normalizeCounty(r.business_county ?? r.mailing_address_county),
+    sole: !!name && looksLikePersonName(name, firmHeld ? undefined : (owner ?? undefined)),
+    class: firmHeld ? null : licenseClass(r.license_subtype),
+    expires: d ? `${d[3]}-${d[1]}-${d[2]}` : null,
+    since: null,
+    state: place?.[2] ?? "TX",
+    city: place?.[1] ?? null,
+    address: text(r.business_address_line1),
+    zip: place?.[3] ?? null,
+    phone: text(r.business_telephone),
+    entity: null,
+    raw: r,
+  };
 }
 
 function stripComputed<T extends object>(r: T): T {
@@ -145,7 +175,7 @@ export async function fetchFranchiseByNamePrefixes(names: string[], batch = 40, 
   // Four at a time: the portal's response time is the bottleneck, and its rate limits still hold.
   const pages = await mapPool(chunks, 4, async (chunk) => {
     const where = chunk.map((n) => `starts_with(taxpayer_name, ${soqlString(n)})`).join(" OR ");
-    const rows = await soql<FranchiseRow>(FRANCHISE_DATASET, { $where: where, $limit: "5000" });
+    const rows = await soql<FranchiseRow>(PORTAL, FRANCHISE_DATASET, { $where: where, $limit: "5000" });
     done += chunk.length;
     onBatch?.(done, unique.length);
     return rows.map(stripComputed);
@@ -159,12 +189,14 @@ export function licenseClass(subtype: string | undefined): "A" | "B" | null {
   return s.startsWith("A") ? "A" : s.startsWith("B") ? "B" : null;
 }
 
+const LEGAL_SUFFIX = /\b(INC|LLC|LTD|CO|CORP|CORPORATION|COMPANY|LP|LLP|PLLC|PC)\.?$/;
+
 /** "WOLF, JAMES R" style: the business name is the license holder's own name. */
 export function looksLikePersonName(businessName: string, ownerName: string | undefined): boolean {
   const b = businessName.toUpperCase().replace(/\s+/g, " ").trim();
   const o = (ownerName ?? "").toUpperCase().replace(/\s+/g, " ").trim();
   if (o && b === o) return true;
-  if (/^[A-Z'-]+, [A-Z'. -]+$/.test(b)) return true;
+  if (/^[A-Z'-]+, [A-Z'. -]+$/.test(b) && !LEGAL_SUFFIX.test(b)) return true;
   if (o) {
     const [last, first] = o.split(",").map((x) => x.trim());
     if (last && first && b === `${first} ${last}`) return true;
@@ -175,7 +207,7 @@ export function looksLikePersonName(businessName: string, ownerName: string | un
 /** "WOLF, JAMES R" -> "James R Wolf"; business names -> Title Case with common acronyms kept. */
 export function displayName(raw: string): string {
   const s = raw.replace(/\s+/g, " ").trim();
-  const person = /\b(INC|LLC|LTD|CO|CORP|CORPORATION|COMPANY|LP|LLP|PLLC|PC)\.?$/.test(s.toUpperCase()) ? null : /^([A-Z'-]+), ([A-Z'. -]+)$/.exec(s);
+  const person = LEGAL_SUFFIX.test(s.toUpperCase()) ? null : /^([A-Z'-]+), ([A-Z'. -]+)$/.exec(s);
   const base = person ? `${person[2]} ${person[1]}` : s;
   const KEEP = new Set(["HVAC", "LLC", "LP", "LLP", "PLLC", "AC", "A/C", "USA", "TX", "DFW", "II", "III", "IV", "HVACR"]);
   return base

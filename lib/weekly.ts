@@ -10,13 +10,16 @@ import { APP_NAME } from "./brand";
  * It always appears on the Updates page. When it has something to say it also goes to Slack and to
  * the people who asked for email, if those are configured.
  */
-export const REFRESH_KEY = "market:tx-hvac:import";
+/** Shared by every import, so only one runs at a time. */
+export const REFRESH_KEY = "market:import";
 const LIST = 10;
 const WEEK_MS = 7 * 86_400_000;
 
 export interface WeeklyContent {
   pipeline: Array<{ id: string; name: string; stage: Stage; changes: string[] }>;
-  leads: Array<{ id: string; name: string; county: string | null; score: number; reasons: string[] }>;
+  leads: Array<{ id: string; name: string; county: string | null; city?: string | null; state?: string | null; score: number; reasons: string[] }>;
+  /** The market most of the leads are in, for the link to the full list. */
+  leads_market?: string;
   leads_total: number;
   market: { joined: number; left: number; transferred: number; holders: number };
   /** When the license records were last read, and why this week's refresh failed, if it did. */
@@ -85,8 +88,9 @@ export async function buildContent(db: Db, from: Date, to: Date, refreshError: s
        JOIN companies c ON c.id = g.company_id WHERE g.tier = 'strong' AND g.tier_since > $1 AND g.tier_since <= $2 ORDER BY g.score DESC, c.id`,
       range,
     ),
-    db.query<{ id: string; name: string; county: string | null; score: number; signals: Array<{ text: string }>; total: number }>(
-      `SELECT c.id, c.display_name AS name, c.county, g.score, g.signals, COUNT(*) OVER ()::int AS total
+    db.query<{ id: string; name: string; county: string | null; city: string | null; state: string | null; market: string | null; score: number; signals: Array<{ text: string }>; total: number }>(
+      `SELECT c.id, c.display_name AS name, c.county, c.hq_city AS city, c.hq_state AS state, g.score, g.signals, COUNT(*) OVER ()::int AS total,
+              (SELECT MIN(m.market) FROM market_members m WHERE m.company_id = c.id AND m.active) AS market
        FROM sale_signals g JOIN companies c ON c.id = g.company_id
        WHERE g.tier = 'strong' AND g.tier_since > $1 AND g.tier_since <= $2 AND NOT EXISTS (SELECT 1 FROM shortlist s WHERE s.company_id = c.id)
        ORDER BY g.score DESC, c.display_name, c.id LIMIT ${LIST}`,
@@ -111,7 +115,8 @@ export async function buildContent(db: Db, from: Date, to: Date, refreshError: s
   const at = records.rows[0]?.at;
   return {
     pipeline: [...pipeline.values()],
-    leads: leads.rows.map((l) => ({ id: l.id, name: l.name, county: l.county, score: l.score, reasons: l.signals.slice(0, 2).map((s) => s.text) })),
+    leads: leads.rows.map((l) => ({ id: l.id, name: l.name, county: l.county, city: l.city, state: l.state, score: l.score, reasons: l.signals.slice(0, 2).map((s) => s.text) })),
+    leads_market: leads.rows[0]?.market ?? undefined,
     leads_total: leads.rows[0]?.total ?? 0,
     market: market.rows[0],
     records_from: at ? new Date(at).toISOString() : null,
@@ -228,7 +233,7 @@ export function headline(c: WeeklyContent): string {
 const SIGNAL_NOTE = "Signals are signs in public records that an owner may be open to a sale. They do not mean a company is for sale.";
 const staleNote = (c: WeeklyContent) =>
   c.refresh_error ? `This week's license refresh failed, so this uses records from ${c.records_from ? new Date(c.records_from).toDateString() : "an earlier import"}.` : null;
-const place = (county: string | null) => (county ? ` (${titleCase(county)} County)` : "");
+const place = (l: WeeklyContent["leads"][number]) => (l.county ? ` (${titleCase(l.county)} County)` : l.city ? ` (${l.city}, ${l.state})` : "");
 const more = (n: number) => (n > LIST ? `and ${n - LIST} more` : null);
 
 export function slackText(c: WeeklyContent, appUrl: string | null): string {
@@ -243,7 +248,7 @@ export function slackText(c: WeeklyContent, appUrl: string | null): string {
   }
   if (c.leads.length) {
     lines.push("", "*Newly strong sale signals*");
-    for (const l of c.leads) lines.push(`• ${link(`/companies/${l.id}`, l.name)}${esc(place(l.county))}: ${esc(l.reasons.join("; "))}`);
+    for (const l of c.leads) lines.push(`• ${link(`/companies/${l.id}`, l.name)}${esc(place(l))}: ${esc(l.reasons.join("; "))}`);
     if (more(c.leads_total)) lines.push(more(c.leads_total)!);
     lines.push(`_${SIGNAL_NOTE}_`);
   }
@@ -268,7 +273,7 @@ export function emailMessage(c: WeeklyContent, appUrl: string | null): { subject
     for (const extra of [rest, note]) if (extra) (text.push(extra), html.push(`<p style="color:#5c6965;font-size:13px">${esc(extra)}</p>`));
   };
   section("Your pipeline", c.pipeline.slice(0, LIST).map((p) => ({ ...p, tail: ` (${STAGE_LABEL[p.stage]}): ${p.changes.join("; ")}` })), more(c.pipeline.length));
-  section("Newly strong sale signals", c.leads.map((l) => ({ ...l, tail: `${place(l.county)}: ${l.reasons.join("; ")}` })), more(c.leads_total), SIGNAL_NOTE);
+  section("Newly strong sale signals", c.leads.map((l) => ({ ...l, tail: `${place(l)}: ${l.reasons.join("; ")}` })), more(c.leads_total), SIGNAL_NOTE);
   const foot = [staleNote(c), appUrl ? `See the full update or stop these emails: ${appUrl}/updates` : "Stop these emails from the Updates page."].filter((x) => x !== null);
   text.push("", ...foot);
   html.push(`<p style="color:#5c6965;font-size:13px;margin-top:24px">${foot.map(esc).join("<br>").replace(/(https?:\/\/[^\s<]+)$/, '<a href="$1" style="color:#0a6b58">$1</a>')}</p>`);

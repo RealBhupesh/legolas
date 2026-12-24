@@ -137,14 +137,14 @@ function UpdateView({ u }: { u: Update }) {
             <ul className="space-y-2.5">
               {leads.map((l) => (
                 <li key={l.id}>
-                  <CompanyName id={l.id} name={l.name} /> <span className="muted">{l.county ? `${titleCase(l.county)} County` : "Out of state"}</span>
+                  <CompanyName id={l.id} name={l.name} /> <span className="muted">{l.county ? `${titleCase(l.county)} County` : l.city ? `${l.city}, ${l.state}` : "Out of state"}</span>
                   <div className="muted">{l.reasons.join(". ")}</div>
                 </li>
               ))}
             </ul>
             {leads_total > leads.length && (
               <p className="mt-3">
-                <Link href="/market?signals=strong&sort=signals">See all companies with strong signals</Link>
+                <Link href={`/market?signals=strong&sort=signals&market=${u.content.leads_market ?? ""}`}>See all companies with strong signals</Link>
               </p>
             )}
           </section>

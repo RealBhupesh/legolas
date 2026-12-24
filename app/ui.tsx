@@ -391,6 +391,12 @@ export function StoredText({ pageId, quote }: { pageId: string; quote: string })
   );
 }
 
+/** (509) 555-0100 for a ten-digit US number; anything else as it was filed. */
+export function fmtPhone(s: string): string {
+  const m = /^1?(\d{3})(\d{3})(\d{4})$/.exec(s.replace(/[\s().+-]/g, ""));
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : s;
+}
+
 /** 24 Dec 2026. */
 export function fmtDate(s: string | null | undefined): string {
   if (!s) return "—";

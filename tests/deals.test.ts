@@ -6,7 +6,7 @@ import * as deals from "@/lib/db/deals";
 import { SCHEMA_SQL } from "@/lib/db/schema";
 import { cachedJson } from "@/lib/http";
 import { marketFiltersFromParams } from "@/lib/market/filters";
-import { marketChanges, TX_HVAC } from "@/lib/market/import";
+import { marketChanges } from "@/lib/market/import";
 import { marketCompanies } from "@/lib/market/view";
 
 let db: Db;
@@ -26,7 +26,7 @@ beforeAll(async () => {
     await db.query(`INSERT INTO users (id, email, name, role, password_hash, disabled) VALUES ($1, $1 || '@x.co', $2, 'member', 'x', $3)`, [id, name, disabled]);
   for (const [id, name] of [["a", "Alpha Air"], ["b", "Air Bravo"], ["c", "Coastal 100% Comfort"]]) {
     await db.query(`INSERT INTO companies (id, display_name, name_norm, county) VALUES ($1,$2,$3,'HARRIS')`, [id, name, name.toLowerCase().replace("%", "")]);
-    await db.query(`INSERT INTO market_members (market, company_id) VALUES ($1,$2)`, [TX_HVAC, id]);
+    await db.query(`INSERT INTO market_members (market, company_id) VALUES ($1,$2)`, ["tx-hvac", id]);
   }
 });
 
@@ -100,7 +100,7 @@ describe("company page and search", () => {
 
 describe("license changes between imports", () => {
   const known = (id: string, licenses: string[], holders: string[], active = true) => ({ id, name: `Co ${id}`, licenses, holders, active }) as never;
-  const row = (id: string, licenses: string[], holders: string[]) => ({ id, identity_keys: { tx_ac_licenses: licenses, tx_ac_license_holders: holders } }) as never;
+  const row = (id: string, licenses: string[], holders: string[]) => ({ company_id: id, licenses, holders });
 
   it("says nothing on the first import", () => {
     expect(marketChanges([], [row("a", ["1"], ["X"])], [])).toEqual([]);

@@ -1,5 +1,5 @@
 import { insertMany, type Db } from "../db";
-import { TX_HVAC } from "./import";
+import { isMarket, marketDef, type MarketId } from "./markets";
 
 /**
  * Sale signals: public-record signs that an owner may be open to a sale, most of them signs of a
@@ -16,6 +16,8 @@ export interface SignalInput {
   name_norm: string;
   sole_proprietor: boolean;
   formed_on: string | null;
+  /** First day of the oldest current license, where the state publishes it. */
+  licensed_since?: string | null;
   licenses: string[];
   holders: string[];
   /** Latest expiry among the company's licenses. */
@@ -35,6 +37,8 @@ export interface SignalResult {
 export interface LicenseCutoffs {
   p5: number;
   p10: number;
+  /** State name, for the reason text. */
+  place: string;
 }
 
 export const STRONG = 45;
@@ -52,7 +56,7 @@ const OWNED: Record<string, string> = {
 /** License holders that nobody can buy. Matched on whole words of the normalized name. */
 const NOT_A_BUSINESS =
   / (church|ministr(y|ies)|diocese|isd|cisd|school district|independent school|university|school of|public schools|city of|county of|college|authority|hospital district|river authority|municipal utility|department of) /;
-const TRADE_WORD = / (air|heat|heating|cooling|conditioning|refrigeration|mechanical|electric|hvac|ac|plumbing|service|services) /;
+const TRADE_WORD = / (air|heat|heating|cooling|conditioning|refrigeration|mechanical|electric|electrical|electrician|electricians|hvac|ac|plumbing|service|services) /;
 
 const monthYear = (d: Date) => d.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 const surname = (holder: string) => holder.split(",")[0].toLowerCase().replace(/[^a-z ]/g, "").trim();
@@ -64,14 +68,16 @@ export function saleSignals(c: SignalInput, cut: LicenseCutoffs, now = new Date(
   const recent = c.events.filter((e) => now.getTime() - new Date(e.detected_at).getTime() < EVENT_WINDOW_DAYS * DAY);
   const last = (kind: string) => recent.filter((e) => e.kind === kind).sort((a, b) => b.detected_at.localeCompare(a.detected_at))[0];
 
-  const formed = c.formed_on ? new Date(`${c.formed_on}T00:00:00Z`) : null;
+  // The earlier of the two: a firm can be older than its charter, or than its oldest current license.
+  const start = [c.formed_on, c.licensed_since].filter((x): x is string => !!x).sort()[0] ?? null;
+  const formed = start ? new Date(`${start}T00:00:00Z`) : null;
   const years = formed ? Math.floor((now.getTime() - formed.getTime()) / (365.25 * DAY)) : 0;
-  if (formed && years >= 15) add("age", years >= 30 ? 30 : years >= 20 ? 20 : 10, `In business for ${years} years (state charter from ${formed.getUTCFullYear()})`);
+  if (formed && years >= 15) add("age", years >= 30 ? 30 : years >= 20 ? 20 : 10, `In business for ${start === c.formed_on ? "" : "at least "}${years} years (${start === c.formed_on ? "state charter" : "licensed"} from ${formed.getUTCFullYear()})`);
 
   const lowest = Math.min(...c.licenses.map(Number).filter((n) => n > 0));
   if (lowest <= cut.p10) {
     const [points, share] = lowest <= cut.p5 ? [25, 5] : [15, 10];
-    add("tenure", points, `License ${lowest} is among the lowest-numbered ${share}% in Texas, a sign of a long-licensed holder`);
+    add("tenure", points, `License ${lowest} is among the lowest-numbered ${share}% in ${cut.place}, a sign of a long-licensed holder`);
   }
   if (!c.sole_proprietor) {
     const words = ` ${c.name_norm} `;
@@ -112,12 +118,10 @@ export function saleSignals(c: SignalInput, cut: LicenseCutoffs, now = new Date(
 /** Recompute every company's signals. Cheap enough to run after each import and each run step. */
 export async function refreshSignals(db: Db, now = new Date()): Promise<{ strong: number; some: number }> {
   const [rows, events, owners, before] = await Promise.all([
-    db.query<Omit<SignalInput, "events" | "ownership"> & { id: string }>(
-      `SELECT c.id, c.name_norm, c.sole_proprietor, c.formed_on::text AS formed_on, c.identity_keys->>'tx_ac_expires' AS expires_on,
-              COALESCE(c.identity_keys->'tx_ac_licenses', '[]'::jsonb) AS licenses,
-              COALESCE(c.identity_keys->'tx_ac_license_holders', '[]'::jsonb) AS holders
-       FROM companies c JOIN market_members m ON m.company_id = c.id AND m.market = $1 AND m.active`,
-      [TX_HVAC],
+    db.query<Omit<SignalInput, "events" | "ownership"> & { id: string; market: string }>(
+      `SELECT c.id, m.market, c.name_norm, c.sole_proprietor, c.formed_on::text AS formed_on, m.licensed_since::text AS licensed_since,
+              m.expires_on::text AS expires_on, m.licenses, m.holders
+       FROM companies c JOIN market_members m ON m.company_id = c.id AND m.active`,
     ),
     db.query<{ company_id: string; kind: string; detected_at: string | Date; data: Record<string, unknown> }>(
       `SELECT company_id, kind, detected_at, data FROM company_events WHERE kind LIKE 'license.%' AND detected_at > $1::timestamptz - interval '365 days'`,
@@ -128,35 +132,58 @@ export async function refreshSignals(db: Db, now = new Date()): Promise<{ strong
        WHERE f.field = 'ownership' AND f.verification_status = 'source_states' AND f.ownership_type <> 'unknown'
        ORDER BY f.company_id, r.created_at DESC`,
     ),
-    db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM sale_signals`),
+    db.query<{ value: string[] }>(
+      // Markets whose first pass is done. Before there were several, any stored signal meant Texas HVAC.
+      `SELECT COALESCE((SELECT value FROM app_state WHERE key='signals:markets'),
+                       CASE WHEN EXISTS (SELECT 1 FROM sale_signals) THEN '["tx-hvac"]'::jsonb ELSE '[]'::jsonb END) AS value`,
+    ),
   ]);
   const byCompany = new Map<string, SignalInput["events"]>();
   for (const e of events.rows)
     byCompany.set(e.company_id, [...(byCompany.get(e.company_id) ?? []), { kind: e.kind, detected_at: new Date(e.detected_at).toISOString(), data: e.data }]);
   const ownership = new Map(owners.rows.map((o) => [o.company_id, o.ownership_type]));
-  const lowest = rows.rows
-    .map((r) => Math.min(...r.licenses.map(Number).filter((n) => n > 0)))
-    .filter(Number.isFinite)
-    .sort((a, b) => a - b);
-  // Too few licenses to call any of them old.
-  const at = (p: number) => (lowest.length < 200 ? 0 : lowest[Math.floor(lowest.length * p)]);
-  const cut = { p5: at(0.05), p10: at(0.1) };
-
-  const out = rows.rows
-    .map((r) => ({ company_id: r.id, ...saleSignals({ ...r, events: byCompany.get(r.id) ?? [], ownership: ownership.get(r.id) ?? null }, cut, now) }))
-    .filter((r) => r.signals.length || r.caution);
+  const numbers = (licenses: string[]) => Math.min(...licenses.map(Number).filter((n) => n > 0));
+  const markets = [...new Set(rows.rows.map((r) => r.market))].filter(isMarket);
+  const cuts = new Map<string, LicenseCutoffs>();
+  for (const market of markets) {
+    const lowest = rows.rows.filter((r) => r.market === market).map((r) => numbers(r.licenses)).filter(Number.isFinite).sort((a, b) => a - b);
+    // Too few licenses to call any of them old.
+    const at = (p: number) => (lowest.length < 200 ? 0 : lowest[Math.floor(lowest.length * p)]);
+    cuts.set(market, { p5: at(0.05), p10: at(0.1), place: marketDef(market).place });
+  }
+  const companies = new Map<string, typeof rows.rows>();
+  for (const r of rows.rows) if (cuts.has(r.market)) companies.set(r.id, [...(companies.get(r.id) ?? []), r]);
+  // The first pass over a market is a starting point, not news: weekly updates list only tiers reached after it.
+  const seen = new Set(before.rows[0].value);
   const stamp = now.toISOString();
-  // The first ever pass is a starting point, not news: weekly updates list only tiers reached after it.
-  const since = before.rows[0].n ? stamp : new Date(0).toISOString();
+  const epoch = new Date(0).toISOString();
+  const out = [...companies]
+    .map(([id, places]) => {
+      // A firm licensed in two trades: its best-ranked license number, everyone who holds one, and the last to expire.
+      const ranked = [...places].sort((a, b) => numbers(a.licenses) / (cuts.get(a.market)!.p10 || 1) - numbers(b.licenses) / (cuts.get(b.market)!.p10 || 1));
+      const first = ranked[0];
+      const input: SignalInput = {
+        ...first,
+        holders: [...new Set(places.flatMap((p) => p.holders))],
+        expires_on: places.some((p) => !p.expires_on) ? null : places.map((p) => p.expires_on!).sort().at(-1)!,
+        licensed_since: places.map((p) => p.licensed_since).filter((x): x is string => !!x).sort()[0] ?? null,
+        events: byCompany.get(id) ?? [],
+        ownership: ownership.get(id) ?? null,
+      };
+      return { company_id: id, since: places.some((p) => !seen.has(p.market)) ? epoch : stamp, ...saleSignals(input, cuts.get(first.market)!, now) };
+    })
+    .filter((r) => r.signals.length || r.caution);
   await insertMany(
     db,
     "sale_signals",
     { company_id: "text", score: "int", tier: "text", signals: "jsonb", caution: "text", tier_since: "timestamptz", computed_at: "timestamptz" },
-    out.map((r) => ({ ...r, tier_since: since, computed_at: stamp })),
+    out.map(({ since, ...r }) => ({ ...r, tier_since: since, computed_at: stamp })),
     `ON CONFLICT (company_id) DO UPDATE SET score=EXCLUDED.score, signals=EXCLUDED.signals, caution=EXCLUDED.caution, computed_at=EXCLUDED.computed_at,
        tier_since=CASE WHEN sale_signals.tier IS NOT DISTINCT FROM EXCLUDED.tier THEN sale_signals.tier_since ELSE EXCLUDED.tier_since END, tier=EXCLUDED.tier`,
   );
   await db.query(`DELETE FROM sale_signals WHERE computed_at < $1::timestamptz`, [stamp]);
+  const done: MarketId[] = [...new Set([...seen].filter(isMarket).concat(markets))];
+  await db.query(`INSERT INTO app_state (key, value) VALUES ('signals:markets', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(done)]);
   await db.exec("ANALYZE sale_signals");
   return { strong: out.filter((r) => r.tier === "strong").length, some: out.filter((r) => r.tier === "some").length };
 }

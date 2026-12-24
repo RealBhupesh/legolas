@@ -1,8 +1,9 @@
 import { createServer } from "node:net";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Db } from "@/lib/db";
-import { latestExpiry, TX_HVAC } from "@/lib/market/import";
+import { latestExpiry } from "@/lib/market/import";
 import { refreshSignals, saleSignals, type SignalInput } from "@/lib/market/signals";
+import { texasRecord } from "@/lib/market/texas";
 import { marketCompanies } from "@/lib/market/view";
 import { buildContent, channels, deliverDigest, emailMessage, scheduleWeekly, sendEmail, setWeekly, slackText, storeDigest, weeklySlot, type WeeklyContent } from "@/lib/weekly";
 import { memoryDb } from "./fixtures/db";
@@ -12,7 +13,7 @@ const SLOT = "2026-06-08T13:00:00.000Z";
 const firm = (o: Partial<SignalInput> = {}): SignalInput => ({
   name_norm: "hopper air", sole_proprietor: false, formed_on: null, licenses: ["90000"], holders: ["DOE, JANE"], expires_on: "2027-01-01", ownership: null, events: [], ...o,
 });
-const cut = { p5: 5000, p10: 10_000 };
+const cut = { p5: 5000, p10: 10_000, place: "Texas" };
 const keys = (o: Partial<SignalInput>) => saleSignals(firm(o), cut, NOW).signals.map((s) => s.key).sort();
 
 describe("sale signals", () => {
@@ -28,6 +29,10 @@ describe("sale signals", () => {
   it("matches a surname as a whole word and not for people trading under their own name", () => {
     expect(keys({ holders: ["HOPP, GARY"] })).toEqual([]);
     expect(keys({ holders: ["HOPPER, GARY"], sole_proprietor: true })).toEqual([]);
+  });
+  it("uses the oldest license as a minimum age where no charter is known, and names the state", () => {
+    const r = saleSignals(firm({ licensed_since: "1996-02-01", licenses: ["12"] }), { ...cut, place: "Washington" }, NOW);
+    expect(r.signals.map((x) => x.text).join("; ")).toMatch(/at least 30 years \(licensed from 1996\).*in Washington/);
   });
   it("counts a lapsed license after 30 days, and warns after a year", () => {
     expect(keys({ expires_on: "2026-05-20" })).toEqual([]);
@@ -54,7 +59,7 @@ describe("sale signals", () => {
       expect(saleSignals(firm({ ...old, name_norm }), cut, NOW).tier).toBe("strong");
   });
   it("reads the last day any license is valid, and nothing when one date is missing", () => {
-    const l = (d?: string) => ({ license_type: "A/C Contractor", license_number: "1", license_expiration_date_mmddccyy: d });
+    const l = (d?: string) => texasRecord({ license_type: "A/C Contractor", license_number: "1", license_expiration_date_mmddccyy: d });
     expect(latestExpiry([l("04/01/2026"), l("01/15/2027")])).toBe("2027-01-15");
     expect(latestExpiry([l("04/01/2026"), l()])).toBeNull();
   });
@@ -62,10 +67,8 @@ describe("sale signals", () => {
 
 let db: Db;
 async function company(id: string, o: { formed?: string; license?: string; holder?: string } = {}) {
-  await db.query(`INSERT INTO companies (id, display_name, name_norm, county, formed_on, identity_keys) VALUES ($1,$2,$3,'HARRIS',$4,$5)`, [
-    id, `${id} & Sons <Air>`, `${id} sons air`, o.formed ?? null, JSON.stringify({ tx_ac_licenses: [o.license ?? "90000"], tx_ac_license_holders: [o.holder ?? "DOE, JANE"] }),
-  ]);
-  await db.query(`INSERT INTO market_members (market, company_id) VALUES ($1,$2)`, [TX_HVAC, id]);
+  await db.query(`INSERT INTO companies (id, display_name, name_norm, county, formed_on) VALUES ($1,$2,$3,'HARRIS',$4)`, [id, `${id} & Sons <Air>`, `${id} sons air`, o.formed ?? null]);
+  await db.query(`INSERT INTO market_members (market, company_id, licenses, holders, license_count) VALUES ('tx-hvac',$1,$2,$3,1)`, [id, JSON.stringify([o.license ?? "90000"]), JSON.stringify([o.holder ?? "DOE, JANE"])]);
 }
 const event = (id: string, company_id: string, kind: string, data: object, at: string) =>
   db.query(`INSERT INTO company_events (id, company_id, kind, data, detected_at) VALUES ($1,$2,$3,$4,$5)`, [id, company_id, kind, JSON.stringify(data), at]);

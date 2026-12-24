@@ -1,6 +1,7 @@
 import type { Db } from "../db";
 import { normalizeName } from "../text";
-import { distinctiveName, linkSources, storeSourceRecords, TX_HVAC } from "./import";
+import { distinctiveName, linkSources, storeSourceRecords } from "./import";
+import { isMarket, marketDef, type MarketId, type Trade } from "./markets";
 import { normalizeCounty } from "./texas";
 
 /**
@@ -73,7 +74,10 @@ function hasOddQuotes(line: string): boolean {
   return odd;
 }
 
-const HVAC_NAICS = /^23822/; // plumbing, heating and air-conditioning contractors
+/** 23822: plumbing, heating and air-conditioning contractors. 23821: electrical contractors. */
+const TRADE_NAICS: Record<Trade, string> = { hvac: "23822", electrical: "23821" };
+const filedAs = (l: PppLoan, trades: readonly Trade[]) => trades.some((t) => (l.NAICSCode ?? "").startsWith(TRADE_NAICS[t]));
+const STATES = ["TX", "WA"];
 /**
  * A name match alone could be a law office that shares a name with an HVAC shop, so a loan links
  * only when it was filed as construction (23), repair (811), building services (5617) or HVAC
@@ -82,16 +86,16 @@ const HVAC_NAICS = /^23822/; // plumbing, heating and air-conditioning contracto
 const LINKABLE_NAICS = /^(23|811|5617|4237|$)/;
 const REDACTED = new Set(["exemption 6", "not available", ""]);
 
-/** Keep a loan if it is a Texas borrower and either filed as HVAC/plumbing or carries a known company name. */
+/** Keep a loan from a covered state if it was filed under a covered trade or carries a known company name. */
 export function keepLoan(r: PppLoan, knownNames: Set<string>): boolean {
-  if (r.BorrowerState !== "TX") return false;
+  if (!STATES.includes(r.BorrowerState)) return false;
   const n = normalizeName(r.BorrowerName ?? "");
   if (REDACTED.has(n)) return false;
-  return HVAC_NAICS.test(r.NAICSCode ?? "") || knownNames.has(n);
+  return filedAs(r, ["hvac", "electrical"]) || knownNames.has(n);
 }
 
 /**
- * Stream one file and call onRow for each kept loan. Lines that do not mention TX are skipped
+ * Stream one file and call onRow for each kept loan. Lines from other states are skipped
  * before parsing, which keeps a 400 MB file to a minute or two.
  */
 export async function streamPppFile(
@@ -120,7 +124,7 @@ export async function streamPppFile(
       if (idx.some((i) => i < 0)) throw new Error(`${file}: unexpected columns`);
       return;
     }
-    // A quoted field can span lines. Every line's quotes are counted, Texas or not: skipping one
+    // A quoted field can span lines. Every line's quotes are counted, wanted or not: skipping one
     // would start the next line inside out and swallow the rest of the file.
     if (hasOddQuotes(line)) open = !open;
     if (open || pending.length) {
@@ -130,7 +134,7 @@ export async function streamPppFile(
     const rec = pending.length ? pending.join("\n") : line;
     pending = [];
     rows++;
-    if (!rec.includes(",TX,")) return;
+    if (!STATES.some((s) => rec.includes(`,${s},`))) return;
     const cells = splitCsvLine(rec);
     if (!cells) return;
     const r = Object.fromEntries(KEEP.map((k, j) => [k, (cells[idx[j]] ?? "").trim()])) as unknown as PppLoan;
@@ -162,43 +166,48 @@ export async function streamPppFile(
 export interface MarketName {
   id: string;
   names: string[]; // normalized: license name and, when matched, the registry name
-  county: string | null;
+  /** County in Texas, city in Washington, as in the market. */
+  area: string | null;
+  state?: string;
+  trades?: readonly Trade[];
   /** Trades under the license holder's own name: common personal names need stronger proof. */
   sole?: boolean;
 }
 
 /**
  * Link loans to companies by exact normalized name (legal suffixes ignored), using the same
- * rules as the registry: the loan's county must match, or the name must be distinctive and
+ * rules as the registry: the loan's county (city in Washington) must match, or the name must be distinctive and
  * belong to exactly one company statewide. A company may have several loans (first and second
  * draw); each loan links to at most one company. A company named after a person, or a loan in
- * another county, links only when the loan was filed as plumbing/HVAC (NAICS 23822x): a
+ * another place, links only when the loan was filed under the company's own trade: a
  * hand-check found "Hector Garcia" loans filed as other trades, and a same-name repair shop in
  * another city.
  */
 export function matchLoans(companies: MarketName[], loans: PppLoan[]) {
   const byName = new Map<string, MarketName[]>();
-  for (const c of companies) for (const n of new Set(c.names)) byName.set(n, [...(byName.get(n) ?? []), c]);
+  const key = (state: string, name: string) => `${state}|${name}`;
+  for (const c of companies)
+    for (const n of new Set(c.names)) byName.set(key(c.state ?? "TX", n), [...(byName.get(key(c.state ?? "TX", n)) ?? []), c]);
   const links = new Map<string, { companyId: string; basis: string }>();
   let ambiguous = 0;
   let otherIndustry = 0;
   for (const l of loans) {
     const n = normalizeName(l.BorrowerName);
-    const cands = byName.get(n) ?? [];
+    const cands = byName.get(key(l.BorrowerState, n)) ?? [];
     if (!cands.length) continue;
     if (!LINKABLE_NAICS.test(l.NAICSCode ?? "")) {
       otherIndustry++;
       continue;
     }
-    const county = normalizeCounty(l.ProjectCountyName);
-    const same = cands.filter((c) => c.county && c.county === county);
-    const hvac = HVAC_NAICS.test(l.NAICSCode ?? "");
-    if (same.length === 1 && same[0].sole && !hvac) {
+    const area = l.BorrowerState === "TX" ? normalizeCounty(l.ProjectCountyName) : l.BorrowerCity.toUpperCase().trim();
+    const same = cands.filter((c) => c.area && c.area === area);
+    const ownTrade = (c: MarketName) => filedAs(l, c.trades ?? ["hvac"]);
+    if (same.length === 1 && same[0].sole && !ownTrade(same[0])) {
       otherIndustry++;
     } else if (same.length === 1) {
-      links.set(l.LoanNumber, { companyId: same[0].id, basis: "exact name + same county" });
-    } else if (same.length === 0 && cands.length === 1 && !cands[0].sole && hvac && distinctiveName(n)) {
-      links.set(l.LoanNumber, { companyId: cands[0].id, basis: "exact distinctive name, only company statewide (loan county differs)" });
+      links.set(l.LoanNumber, { companyId: same[0].id, basis: `exact name + same ${l.BorrowerState === "TX" ? "county" : "city"}` });
+    } else if (same.length === 0 && cands.length === 1 && !cands[0].sole && ownTrade(cands[0]) && distinctiveName(n)) {
+      links.set(l.LoanNumber, { companyId: cands[0].id, basis: "exact distinctive name, only company statewide (the loan was filed in another place)" });
     } else ambiguous++;
   }
   return { links, ambiguous, otherIndustry };
@@ -216,12 +225,12 @@ export interface PppStats {
 }
 
 export async function loadMarketNames(db: Db): Promise<MarketName[]> {
-  const r = await db.query<{ id: string; name_norm: string; display_name: string; county: string | null; sole: boolean }>(
-    `SELECT c.id, c.name_norm, c.display_name, c.county, COALESCE((c.identity_keys->>'sole_proprietor')::boolean, false) AS sole FROM companies c
-     JOIN market_members m ON m.company_id=c.id AND m.market=$1`,
-    [TX_HVAC],
+  const r = await db.query<{ id: string; name_norm: string; display_name: string; county: string | null; city: string | null; sole: boolean; markets: string[] }>(
+    `SELECT c.id, c.name_norm, c.display_name, c.county, upper(c.hq_city) AS city, c.sole_proprietor AS sole, jsonb_agg(m.market) AS markets
+     FROM companies c JOIN market_members m ON m.company_id=c.id GROUP BY c.id`,
   );
-  return r.rows.map((c) => ({ id: c.id, county: c.county, sole: c.sole, names: [c.name_norm, normalizeName(c.display_name)].filter((n) => n.length >= 2) }));
+  const defs = (c: { markets: string[] }) => c.markets.filter(isMarket).map((m) => marketDef(m));
+  return r.rows.filter((c) => defs(c).length).map((c) => ({ id: c.id, state: defs(c)[0].state, trades: defs(c).map((d) => d.trade), area: defs(c)[0].area === "county" ? c.county : c.city, sole: c.sole, names: [c.name_norm, normalizeName(c.display_name)].filter((n) => n.length >= 2) }));
 }
 
 export async function importPpp(db: Db, log: (line: string) => void = () => {}, files: string[] = PPP_FILES): Promise<PppStats> {
@@ -243,9 +252,19 @@ export async function importPpp(db: Db, log: (line: string) => void = () => {}, 
   await Promise.all([worker(), worker(), worker()]);
   const changed = await storeSourceRecords(db, PPP_SOURCE, kept.map((r) => ({ id: r.LoanNumber, data: r })));
   const link = await linkPpp(db, companies, kept);
+  await db.query(`INSERT INTO app_state (key, value) SELECT $1, COALESCE(jsonb_agg(DISTINCT market), '[]'::jsonb) FROM market_members ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, [COVERAGE]);
   const stats: PppStats = { files: files.length, rows_scanned: scanned, loans_kept: kept.length, loans_changed: changed, ...link };
   log(`PPP import done: ${JSON.stringify(stats)}`);
   return stats;
+}
+
+const COVERAGE = "ppp:markets";
+/** Markets that were loaded when the loan files were last read. Others need them read again. */
+export async function pppMarkets(db: Db): Promise<MarketId[]> {
+  const r = await db.query<{ value: string[] }>(`SELECT value FROM app_state WHERE key=$1`, [COVERAGE]);
+  if (r.rows[0]) return r.rows[0].value.filter(isMarket);
+  // Read before there was a second market.
+  return (await db.query(`SELECT 1 FROM source_records WHERE source=$1 LIMIT 1`, [PPP_SOURCE])).rows.length ? ["tx-hvac"] : [];
 }
 
 /** Link loans to companies, replacing earlier links. */

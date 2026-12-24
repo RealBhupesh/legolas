@@ -3,10 +3,11 @@ import { describe, expect, it } from "vitest";
 import type { Db } from "@/lib/db";
 import { SCHEMA_SQL } from "@/lib/db/schema";
 import { groupLicenses, marketKey, matchFranchise, storeSourceRecords } from "@/lib/market/import";
-import { countyFromCode, displayName, looksLikePersonName, normalizeCounty, TX_COUNTIES, type FranchiseRow, type LicenseRow } from "@/lib/market/texas";
+import { countyFromCode, displayName, looksLikePersonName, normalizeCounty, texasRecord, TX_COUNTIES, type FranchiseRow, type LicenseRow } from "@/lib/market/texas";
+import { washingtonRecord } from "@/lib/market/washington";
 import { judgeHomepage } from "@/lib/market/websites";
 
-const lic = (p: Partial<LicenseRow> & { license_number: string }): LicenseRow => ({ license_type: "A/C Contractor", license_subtype: "BC", ...p });
+const lic = (p: Partial<LicenseRow> & { license_number: string }) => texasRecord({ license_type: "A/C Contractor", license_subtype: "BC", ...p });
 const fr = (p: Partial<FranchiseRow> & { taxpayer_number: string; taxpayer_name: string }): FranchiseRow => ({ taxpayer_state: "TX", right_to_transact_business_code: "A", ...p });
 
 describe("Texas counties", () => {
@@ -39,8 +40,8 @@ describe("grouping licenses into companies", () => {
       lic({ license_number: "3", business_name: "COMFORT AIR LLC", business_county: "EL PASO", owner_name: "POE, AL" }),
     ]);
     expect(groups.size).toBe(2);
-    const harris = groups.get(marketKey("COMFORT AIR LLC", "HARRIS")!)!;
-    expect(harris.licenses.map((l) => l.license_number)).toEqual(["1", "2"]);
+    const harris = groups.get(marketKey("TX", "COMFORT AIR LLC", "HARRIS")!)!;
+    expect(harris.licenses.map((l) => l.id)).toEqual(["1", "2"]);
     expect(harris.soleProprietor).toBe(false);
   });
   it("flags license holders trading under their own name", () => {
@@ -71,7 +72,7 @@ describe("registry matching", () => {
   ]);
   it("matches exact name in the same county, ignoring legal suffixes", () => {
     const { matches } = matchFranchise(groups, [fr({ taxpayer_number: "t1", taxpayer_name: "GREAT AIR LLC", taxpayer_county_code: "178" })]);
-    expect(matches.get(marketKey("GREAT AIR", "NUECES")!)?.basis).toBe("exact name + same county");
+    expect(matches.get(marketKey("TX", "GREAT AIR", "NUECES")!)?.basis).toBe("exact name + same county");
   });
   it("refuses a different county for a generic name", () => {
     const { matches } = matchFranchise(groups, [fr({ taxpayer_number: "t2", taxpayer_name: "COOL BREEZE INC", taxpayer_county_code: "20" })]);
@@ -88,7 +89,7 @@ describe("registry matching", () => {
       lic({ license_number: "11", business_name: "JP MECHANICAL", business_county: "BEXAR", owner_name: "C, D" }),
     ]);
     const { matches } = matchFranchise(g3, [fr({ taxpayer_number: "t10", taxpayer_name: "JP MECHANICAL LLC", taxpayer_county_code: "15" })]);
-    expect([...matches.keys()]).toEqual([marketKey("JP MECHANICAL", "BEXAR")]);
+    expect([...matches.keys()]).toEqual([marketKey("TX", "JP MECHANICAL", "BEXAR")]);
   });
   it("judges distinctive names", async () => {
     const { distinctiveName } = await import("@/lib/market/import");
@@ -102,12 +103,28 @@ describe("registry matching", () => {
       fr({ taxpayer_number: "t3", taxpayer_name: "ALAMO AIR LLC", taxpayer_county_code: "20" }),
       fr({ taxpayer_number: "t4", taxpayer_name: "ALAMO AIR INC", taxpayer_county_code: "43" }),
     ]);
-    expect(matches.has(marketKey("ALAMO AIR", "BEXAR")!)).toBe(false);
+    expect(matches.has(marketKey("TX", "ALAMO AIR", "BEXAR")!)).toBe(false);
     expect(ambiguous).toBe(1);
   });
   it("never matches a longer name that only starts the same", () => {
     const { matches } = matchFranchise(groups, [fr({ taxpayer_number: "t5", taxpayer_name: "GREAT AIR SOLUTIONS LLC", taxpayer_county_code: "178" })]);
     expect(matches.size).toBe(0);
+  });
+});
+
+describe("reading a state's rows", () => {
+  it("takes phone and address from an electrical license, and names no holder", () => {
+    const r = texasRecord({
+      license_type: "Electrical Contractor", license_number: "7", business_name: "BRIGHT WIRE LLC", owner_name: "BRIGHT WIRE LLC", business_county: "TRAVIS",
+      business_telephone: "5125550100", business_address_line1: "1 MAIN ST", business_city_state_zip: "ROUND ROCK TX 78664-1234", license_expiration_date_mmddccyy: "03/04/2027",
+    });
+    expect(r).toMatchObject({ holder: null, sole: false, area: "TRAVIS", city: "ROUND ROCK", state: "TX", zip: "78664", phone: "5125550100", expires: "2027-03-04" });
+    expect(texasRecord({ license_type: "Electrical Contractor", license_number: "8", business_name: "WOLF, JAMES R", owner_name: "WOLF, JAMES R" }).sole).toBe(true);
+  });
+  it("reads a Washington contractor", () => {
+    expect(
+      washingtonRecord({ businessname: "NORTH FORK HEATING LLC", contractorlicensenumber: "NORTHFH1", contractorlicensetypecode: "CC", city: "Spokane", state: "WA", licenseeffectivedate: "1994-02-03T00:00:00.000", licenseexpirationdate: "2027-01-31T00:00:00.000", primaryprincipalname: "Fork, Ann" }),
+    ).toMatchObject({ area: "SPOKANE", holder: "FORK, ANN", since: "1994-02-03", expires: "2027-01-31", sole: false });
   });
 });
 
@@ -139,6 +156,12 @@ describe("website check", () => {
   });
   it("rejects an HVAC site outside Texas", () => {
     expect(judgeHomepage(body("Lee Thompson Company serving Denver, Colorado."), "https://leethompson.com/", co).reason).toMatch(/Texas/);
+  });
+  it("judges by the market's own trade and state", () => {
+    const spark = { display_name: "Rainier Spark Company", county: null, hq_city: "Tacoma" };
+    const page = `Rainier Spark Company. ${"Licensed electrician for homes and shops in Tacoma, Washington. ".repeat(5)}`;
+    expect(judgeHomepage(page, "https://rainierspark.com/", spark, "wa-electrical").ok).toBe(true);
+    expect(judgeHomepage(page, "https://rainierspark.com/", spark, "wa-hvac").reason).toBe("homepage is not about HVAC work");
   });
   it("does not let generic words in a domain stand in for the name", () => {
     const allAround = { display_name: "All Around Heat & Air, LLC", county: "ERATH", hq_city: "Stephenville" };

@@ -4,7 +4,8 @@ import { listViews } from "@/lib/db/deals";
 import { LIMITS } from "@/lib/config";
 import { cachedJson, requireSession } from "@/lib/http";
 import { marketFiltersFromParams } from "@/lib/market/seed";
-import { marketCompanies, marketStats } from "@/lib/market/view";
+import { pppMarkets } from "@/lib/market/ppp";
+import { marketCompanies, marketSizes, marketStats } from "@/lib/market/view";
 
 export const runtime = "nodejs";
 
@@ -17,10 +18,13 @@ export async function GET(req: NextRequest) {
   );
   const working = jobs.rows.some((j) => j.status === "queued" || j.status === "running");
   const version = working ? null : JSON.stringify(jobs.rows);
-  const [stats, list, views] = await Promise.all([
-    marketStats(db, version),
-    marketCompanies(db, marketFiltersFromParams(req.nextUrl.searchParams), version),
+  const filters = marketFiltersFromParams(req.nextUrl.searchParams);
+  const [stats, list, views, sizes, ppp] = await Promise.all([
+    marketStats(db, version, filters.market),
+    marketCompanies(db, filters, version),
     listViews(db),
+    marketSizes(db, version),
+    pppMarkets(db),
   ]);
-  return cachedJson(req, { stats, ...list, views, jobs: jobs.rows, can_manage: s.user.role === "admin", run_cap: LIMITS.runCompanies });
+  return cachedJson(req, { market: filters.market, markets: Object.fromEntries(sizes.map((m) => [m.market, m.companies])), ppp_loaded: ppp.includes(filters.market!), stats, ...list, views, jobs: jobs.rows, can_manage: s.user.role === "admin", run_cap: LIMITS.runCompanies });
 }

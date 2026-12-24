@@ -55,9 +55,10 @@ export async function companyView(db: Db, id: string) {
   const one = async (sql: string) => (await db.query(sql, [id])).rows;
   const [company, size, signals, shortlist, runs, snapshots, events, notes] = await Promise.all([
     one(`SELECT id, display_name, primary_domain, website_url, website_checked_at, website_match->>'basis' AS website_basis, hq_city, hq_state,
-                county, address, zip, formed_on::text AS formed_on, entity_type, naics, sole_proprietor, first_seen_at, last_seen_at,
-                identity_keys->'tx_ac_licenses' AS licenses, identity_keys->'tx_ac_classes' AS classes,
-                identity_keys->'tx_ac_license_holders' AS holders
+                county, address, zip, formed_on::text AS formed_on, entity_type, naics, phone, sole_proprietor, first_seen_at, last_seen_at,
+                (SELECT COALESCE(jsonb_agg(jsonb_build_object('market', m.market, 'active', m.active, 'licenses', m.licenses, 'classes', m.classes,
+                   'holders', m.holders, 'since', m.licensed_since, 'expires', m.expires_on) ORDER BY m.market), '[]'::jsonb)
+                 FROM market_members m WHERE m.company_id = companies.id) AS markets
          FROM companies WHERE id=$1`),
     one(`SELECT method, confidence, revenue_low, revenue_high, employees, basis_year, detail FROM size_estimates WHERE company_id=$1`),
     one(`SELECT score, tier, signals, caution FROM sale_signals WHERE company_id=$1`),
@@ -111,13 +112,13 @@ export async function deleteView(db: Db, id: string, user: { id: string; role: s
 }
 
 /** The latest changes in the public license records, newest first. */
-export async function recentChanges(db: Db, limit = 200) {
+export async function recentChanges(db: Db, market: string, limit = 200) {
   const r = await db.query(
-    `SELECT e.id, e.kind, e.detected_at, e.data, c.id AS company_id, c.display_name, c.county, (s.company_id IS NOT NULL) AS saved
+    `SELECT e.id, e.kind, e.detected_at, e.data, c.id AS company_id, c.display_name, c.county, c.hq_city, (s.company_id IS NOT NULL) AS saved
      FROM company_events e JOIN companies c ON c.id = e.company_id LEFT JOIN shortlist s ON s.company_id = c.id
-     WHERE e.kind LIKE 'market.%' OR e.kind LIKE 'license.%'
+     WHERE (e.kind LIKE 'market.%' OR e.kind LIKE 'license.%') AND COALESCE(e.data->>'market', 'tx-hvac') = $2
      ORDER BY e.detected_at DESC, (s.company_id IS NOT NULL) DESC, e.kind, e.id LIMIT $1`,
-    [limit],
+    [limit, market],
   );
   return r.rows;
 }
