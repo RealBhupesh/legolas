@@ -13,6 +13,7 @@ Enter an acquisition thesis such as "US HVAC businesses, $2M to $10M EBITDA". Th
 - **Market** (`/market`): every licensed Texas HVAC contractor, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
 - **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
 - **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner.
+- **Updates** (`/updates`): every Monday, what changed for your pipeline and which companies newly show strong sale signals. Can also go to Slack and email.
 - **⌘K / Ctrl+K**: jump to any company, run or page, or start a search from what you typed.
 
 Light and dark themes follow the system unless you pick one at the bottom of the sidebar. The product name is one constant in `lib/brand.ts`.
@@ -35,6 +36,7 @@ cp .env.example .env.local   # then fill in the values
 | `SESSION_SECRET` | 32+ random characters used to sign session cookies. |
 | `DATABASE_URL` | Optional. If empty, an embedded Postgres (PGlite) is stored in `./.data/pglite`. Only one process can open PGlite at a time, so stop the server before running the CLI scripts. |
 | `WORKER_MODE` | Optional. `inline` runs the background worker inside the web server; `external` expects `npm run worker` as its own process. Default: `inline` with PGlite, `external` with `DATABASE_URL`. |
+| `APP_URL`, `SLACK_WEBHOOK_URL`, `SMTP_URL`, `EMAIL_FROM` | Optional. Where the weekly update is sent, and the address its links use. See [Weekly updates](#weekly-updates). |
 | `DATABASE_POOL_SIZE` | Optional. Postgres connections per process (default 5). |
 | `*_LIMIT*` | Spend and search caps (defaults: $3 and 25 searches per run, $10 and 100 searches per day, 12 companies per run). A full 12-company run is roughly 16 searches (about $0.13 at pay-as-you-go) plus well under $0.10 of Groq tokens. |
 
@@ -127,11 +129,36 @@ The **Market** page lists every company holding a current Texas A/C contractor l
 Raw records go into `source_records`, append-only: a new row only when a record's content changes. Each re-import is also compared with the one before, and what changed is written to `company_events`: `market.joined`, `market.left`, `license.transferred`, `license.count_changed` and `license.holders_changed`. The first import reports nothing, because there is nothing to compare it with. `company_sources` records which outside record belongs to which company and why.
 
 ```bash
-npm run market -- --import         # free, about 4 minutes; same code as the Market page button
+npm run market -- --import         # free, one to four minutes; same code as the Market page button
 npm run market -- --websites 50    # one paid search per company, under the daily caps
 ```
 
 Set `SOCRATA_APP_TOKEN` (free from data.texas.gov) to avoid the portal's anonymous rate limits.
+
+### Sale signals
+
+Most of these firms never publish revenue, so the Market can also be ranked by signs in public records that an owner may be open to a sale. Each company page lists its signals with their points:
+
+| Signal | Points |
+| --- | --- |
+| In business 15 / 20 / 30 years or more (state charter date) | 10 / 20 / 30 |
+| Holds one of the lowest-numbered 10% / 5% of licenses | 15 / 25 |
+| License holder changed in the last year | 20 |
+| Every license expired 30 days to a year ago | 15 |
+| Named after its license holder | 10 |
+| One license holder, counted only beside a long tenure | 10 |
+| Fewer licenses than a year ago | 10 |
+| Its own pages say it is independently owned | 10 |
+
+25 points is "some" and 45 is "strong". A company gets a caution instead when a run found it already has a corporate owner, it took over another firm's license in the last year, its licenses expired over a year ago, or its name is a church's, school's or public body's. On 24 December 2026, 442 of 19,710 companies were strong and 1,834 were some.
+
+A signal doesn't mean a company is for sale. The weights are our judgment and have not been tested against real sales. The code never guesses anyone's age.
+
+### Weekly updates
+
+Every Monday at 13:00 UTC a worker refreshes the license records and stores one update for the team on `/updates`. If the server was off on Monday, it catches up when it starts. If the state's portal is down, the update still goes out and says its records are older. An admin can switch the schedule off on that page.
+
+To send updates out, set `SLACK_WEBHOOK_URL` (one channel for the team) or `SMTP_URL` and `EMAIL_FROM` (people tick "Email me each week" themselves), plus `APP_URL` for links, on both the web server and the worker. **Send a test** checks the setup. Nothing is sent in a week without pipeline changes or new strong signals. Each person gets one copy: a failed delivery is retried for about an hour, only for those it didn't reach.
 
 ### Size estimates
 
@@ -170,7 +197,7 @@ To host the parts separately:
 
 ## Data kept over time
 
-Companies are permanent records shared by every run, matched on their own website's domain plus a normalized name. Each one has `first_seen_at` and `last_seen_at`. Every page fetch is stored as its own dated snapshot with a SHA-256 `content_hash` and is never overwritten, so a later re-check can tell what changed. `company_events` holds dated events about a company, for now the changes found in the license records. `GET /api/companies/<id>` returns everything the company page shows.
+Companies are permanent records shared by every run, matched on their own website's domain plus a normalized name. Each one has `first_seen_at` and `last_seen_at`. Every page fetch is stored as its own dated snapshot with a SHA-256 `content_hash` and is never overwritten, so a later re-check can tell what changed. `company_events` holds dated events about a company, for now the changes found in the license records. `digests` keeps every weekly update. `GET /api/companies/<id>` returns everything the company page shows.
 
 ## Known limits
 

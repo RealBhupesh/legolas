@@ -8,11 +8,12 @@ export async function shortlistView(db: Db) {
   const r = await db.query(
     `SELECT s.company_id, s.added_at, s.stage, s.stage_at, s.owner_id, u.name AS owner_name, u.email AS owner_email,
             c.display_name, c.primary_domain, c.website_url, c.hq_city, c.hq_state, c.county,
-            e.revenue_low, e.revenue_high, (SELECT COUNT(*)::int FROM company_notes n WHERE n.company_id = s.company_id) AS notes,
+            e.revenue_low, e.revenue_high, g.tier AS signal_tier, g.caution AS signal_caution, (SELECT COUNT(*)::int FROM company_notes n WHERE n.company_id = s.company_id) AS notes,
             latest.run_id, latest.result_group, latest.score, latest.group_reason, latest.flags, latest.thesis_text
      FROM shortlist s JOIN companies c ON c.id = s.company_id
      LEFT JOIN users u ON u.id = s.owner_id
      LEFT JOIN size_estimates e ON e.company_id = s.company_id AND e.confidence <> 'low confidence'
+     LEFT JOIN sale_signals g ON g.company_id = s.company_id
      LEFT JOIN LATERAL (
        SELECT rc.run_id, rc.result_group, rc.score, rc.group_reason, rc.flags, r.thesis_text
        FROM run_companies rc JOIN runs r ON r.id = rc.run_id
@@ -52,13 +53,14 @@ export async function listTeam(db: Db) {
 /** One company's permanent record: public data, latest checked evidence, runs, page snapshots, events and notes. */
 export async function companyView(db: Db, id: string) {
   const one = async (sql: string) => (await db.query(sql, [id])).rows;
-  const [company, size, shortlist, runs, snapshots, events, notes] = await Promise.all([
+  const [company, size, signals, shortlist, runs, snapshots, events, notes] = await Promise.all([
     one(`SELECT id, display_name, primary_domain, website_url, website_checked_at, website_match->>'basis' AS website_basis, hq_city, hq_state,
                 county, address, zip, formed_on::text AS formed_on, entity_type, naics, sole_proprietor, first_seen_at, last_seen_at,
                 identity_keys->'tx_ac_licenses' AS licenses, identity_keys->'tx_ac_classes' AS classes,
                 identity_keys->'tx_ac_license_holders' AS holders
          FROM companies WHERE id=$1`),
     one(`SELECT method, confidence, revenue_low, revenue_high, employees, basis_year, detail FROM size_estimates WHERE company_id=$1`),
+    one(`SELECT score, tier, signals, caution FROM sale_signals WHERE company_id=$1`),
     one(`SELECT stage, owner_id, added_at FROM shortlist WHERE company_id=$1`),
     one(`SELECT rc.run_id, r.thesis_text, r.created_at, rc.status, rc.result_group, rc.score, rc.score_parts, rc.missing, rc.flags, rc.group_reason
          FROM run_companies rc JOIN runs r ON r.id = rc.run_id WHERE rc.company_id=$1 ORDER BY r.created_at DESC`),
@@ -78,7 +80,7 @@ export async function companyView(db: Db, id: string) {
       ])
     : [{ rows: [] }, { rows: [] }];
   return {
-    company: company[0], size: size[0] ?? null, shortlist: shortlist[0] ?? null, runs, snapshots, events, notes,
+    company: company[0], size: size[0] ?? null, signals: signals[0] ?? null, shortlist: shortlist[0] ?? null, runs, snapshots, events, notes,
     facts: facts.rows, financial: financial.rows.map((r) => r.data),
   };
 }

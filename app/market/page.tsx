@@ -5,8 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invalidate, prefetch, send, useApi } from "../api-client";
 import { Icon } from "../icons";
 import { UrlQuery } from "../url-query";
-import { describeEvent } from "../events";
-import { ago, Empty, ErrorNote, money, PageHeader, Popover, SaveButton, Skeleton, Tabs, titleCase } from "../ui";
+import { describeEvent } from "@/lib/events";
+import { ago, Empty, ErrorNote, money, PageHeader, Popover, SaveButton, SignalBadge, Skeleton, Tabs, titleCase, type SaleSignals } from "../ui";
 
 type Company = {
   id: string;
@@ -25,6 +25,9 @@ type Company = {
   revenue_low: number | null;
   revenue_high: number | null;
   basis_year: number | null;
+  signal_tier: SaleSignals["tier"];
+  signal_caution: string | null;
+  signals: SaleSignals["signals"] | null;
   saved: boolean;
 };
 type SizeModel = { n_test: number; within_50: number; baseline_within_50: number; passed: boolean };
@@ -48,12 +51,14 @@ type Data = { stats: Stats; total: number; page: number; page_size: number; comp
 type Change = { id: string; kind: string; detected_at: string; data: Record<string, unknown>; company_id: string; display_name: string; county: string | null; saved: boolean };
 
 const JOB_LABEL: Record<string, string> = {
+  "market.weekly_refresh": "The weekly refresh",
+  "market.signals": "Working out sale signals",
   "market.import_tx_hvac": "License import",
   "market.find_websites": "Website search",
   "market.import_ppp": "PPP loan download",
   "market.estimate_sizes": "Size estimates",
 };
-const DEFAULTS = { q: "", county: "", website: "", kind: "business", formed_before: "", revenue_min: "", revenue_max: "", size: "", sort: "licenses", page: "" };
+const DEFAULTS = { q: "", county: "", website: "", kind: "business", formed_before: "", revenue_min: "", revenue_max: "", size: "", signals: "", sort: "licenses", page: "" };
 type Filters = typeof DEFAULTS;
 const TABS = ["companies", "changes", "coverage"] as const;
 type Tab = (typeof TABS)[number];
@@ -230,6 +235,7 @@ export default function MarketPage() {
                   <select className="input" aria-label="Sort by" value={filters.sort} onChange={(e) => set({ sort: e.target.value })}>
                     <option value="licenses">Most licenses</option>
                     <option value="size">Largest estimate</option>
+                    <option value="signals">Strongest signals</option>
                   </select>
                 </div>
               </div>
@@ -248,6 +254,7 @@ export default function MarketPage() {
                         <th>Licenses</th>
                         <th>Formed</th>
                         <th>Est. revenue</th>
+                        <th>Sale signals</th>
                         <th>Website</th>
                         <th>
                           <span className="sr-only">Pipeline</span>
@@ -276,6 +283,9 @@ export default function MarketPage() {
                             ) : (
                               <Dash label="No estimate" />
                             )}
+                          </td>
+                          <td>
+                            {c.signal_tier || c.signal_caution ? <SignalBadge tier={c.signal_tier} caution={c.signal_caution} reasons={c.signals?.map((x) => x.text)} /> : <Dash label="Few or none" />}
                           </td>
                           <td>
                             {c.website_url ? (
@@ -343,7 +353,7 @@ function JobLine({ job, lastImport }: { job?: Job; lastImport: string | null }) 
       </span>
     );
   if (job?.status === "failed") return <span style={{ color: "var(--bad)" }}>{what} failed: {job.last_error ?? "unknown error"}</span>;
-  return <>Every current state license, grouped into companies.{lastImport ? ` Updated ${ago(job?.kind === "market.import_tx_hvac" && job.finished_at ? job.finished_at : lastImport)}.` : ""}</>;
+  return <>Every current state license, grouped into companies.{lastImport ? ` Updated ${ago(lastImport)}.` : ""}</>;
 }
 
 function ManageMenu({ stats: s, working, queue }: { stats: Stats; working: boolean; queue: (p: "import" | "websites" | "sizes", body: Record<string, unknown>, done: (d: Record<string, unknown>) => string) => Promise<void> }) {
@@ -363,7 +373,7 @@ function ManageMenu({ stats: s, working, queue }: { stats: Stats; working: boole
           {working && <p className="muted">Another update is running. Wait for it to finish.</p>}
           <div>
             <p className="font-medium">Licenses</p>
-            <p className="muted mb-2 text-xs">Free, about 4 minutes. Also records what changed.</p>
+            <p className="muted mb-2 text-xs">Free, a few minutes. Also records what changed.</p>
             <button className="btn" disabled={working} onClick={() => (close(), queue("import", {}, () => "Import queued. It takes a few minutes and costs nothing."))}>
               {s.last_import ? "Refresh licenses" : "Import licenses"}
             </button>
@@ -416,6 +426,7 @@ function FilterBar({ f, set, counties }: { f: Filters; set: (p: Partial<Filters>
       <Popover className="pill" on={!!revenue || !!f.size} trigger={<PillLabel name="Est. revenue" value={revenue || (f.size && "has an estimate")} />}>
         {(close) => <RevenuePicker f={f} onApply={(p) => (set(p), close())} />}
       </Popover>
+      <Choice name="Sale signals" value={f.signals} options={{ "": "Any", strong: "Strong", some: "Some or strong" }} onPick={(signals) => set({ signals })} />
       <Choice name="Name type" value={f.kind} options={{ business: "Business name", sole: "Holder's own name", "": "Everyone" }} onPick={(kind) => set({ kind })} />
       <Choice name="Website" value={f.website} options={{ "": "Any", yes: "Confirmed", no: "None yet" }} onPick={(website) => set({ website })} />
       <Popover className="pill" on={!!f.formed_before} trigger={<PillLabel name="Formed before" value={f.formed_before} />}>

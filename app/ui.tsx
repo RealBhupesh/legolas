@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
 import { STAGE_LABEL, STAGES, type Stage } from "@/lib/pipeline-stages";
+export { titleCase } from "@/lib/events";
 import type { ResultGroup, ScorePart, SourceType, VerificationStatus } from "@/lib/types";
 import { invalidate, patchCache, send } from "./api-client";
 import { Icon, type IconName } from "./icons";
@@ -103,11 +104,25 @@ export function GroupBadge({ group }: { group: ResultGroup }) {
   );
 }
 
+export interface SaleSignals {
+  score: number;
+  tier: "strong" | "some" | null;
+  signals: Array<{ key: string; points: number; text: string }>;
+  caution: string | null;
+}
+/** How many public-record signs suggest an owner may be open to a sale. Hover for the reasons. */
+export function SignalBadge({ tier, caution, reasons }: { tier: SaleSignals["tier"]; caution: string | null; reasons?: string[] }) {
+  if (caution) return <span className="badge badge-warn" title={caution}>Caution</span>;
+  if (!tier) return null;
+  return (
+    <span className={`badge ${tier === "strong" ? "badge-ok" : "badge-off"}`} title={reasons?.join("\n")}>
+      {tier === "strong" ? "Strong" : "Some"}
+    </span>
+  );
+}
+
 export function cap(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
-}
-export function titleCase(s: string): string {
-  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 export function money(v: number): string {
   return v >= 1e6 ? `$${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : `$${Math.round(v / 1e3)}k`;
@@ -264,6 +279,8 @@ export interface PipelineItem {
   county: string | null;
   revenue_low: number | null;
   revenue_high: number | null;
+  signal_tier: SaleSignals["tier"];
+  signal_caution: string | null;
   notes: number;
   run_id: string | null;
   result_group: ResultGroup | null;

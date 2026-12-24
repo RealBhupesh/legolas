@@ -12,7 +12,9 @@ export interface MarketFilters {
   revenueMax?: number | null;
   /** "ppp": only estimates from the company's own PPP loan; "any": any estimate shown as usable. */
   sizeBasis?: "ppp" | "any" | "";
-  sort?: "licenses" | "size";
+  /** Sale signals at least this strong. Companies with a caution (already bought, maybe closed) never match. */
+  signals?: "strong" | "some" | "";
+  sort?: "licenses" | "size" | "signals";
   page?: number;
 }
 
@@ -55,7 +57,7 @@ async function readStats(db: Db) {
               COUNT(*) FILTER (WHERE c.primary_domain IS NOT NULL)::int AS with_website,
               COUNT(*) FILTER (WHERE c.license_count > 1)::int AS multi_license,
               COALESCE(SUM(c.license_count), 0)::int AS licenses,
-              (SELECT MAX(fetched_at) FROM source_records WHERE source = 'tx_tdlr_ac_contractor') AS last_import,
+              MAX(m.last_seen_at) AS last_import,
               COUNT(e.company_id) FILTER (WHERE e.method = 'ppp')::int AS with_ppp,
               COUNT(e.company_id) FILTER (WHERE e.method = 'model')::int AS with_model
        FROM companies c JOIN market_members m ON m.company_id = c.id AND m.market = $1 AND m.active
@@ -96,22 +98,27 @@ export async function marketCompanies(db: Db, f: MarketFilters, version: string 
   if (needsSize) where.push(usable);
   if (f.revenueMin) add("e.revenue_high >= $?", f.revenueMin);
   if (f.revenueMax) add("e.revenue_low <= $?", f.revenueMax);
+  const needsSignals = !!f.signals;
+  if (f.signals) where.push(f.signals === "strong" ? "g.tier = 'strong'" : "g.tier IS NOT NULL");
   const page = Math.max(0, (f.page ?? 1) - 1);
   const whereSql = where.join(" AND ");
   const members = "companies c JOIN market_members m ON m.company_id = c.id";
-  const withSize = `${members} LEFT JOIN size_estimates e ON e.company_id = c.id`;
+  const from = (size: boolean, signals: boolean) =>
+    members + (size ? " LEFT JOIN size_estimates e ON e.company_id = c.id" : "") + (signals ? " LEFT JOIN sale_signals g ON g.company_id = c.id" : "");
   const order =
     f.sort === "size"
       ? "sqrt(e.revenue_low * e.revenue_high) DESC NULLS LAST, c.display_name, c.id"
-      : "c.license_count DESC, c.formed_on NULLS LAST, c.display_name, c.id";
+      : f.sort === "signals"
+        ? "CASE WHEN g.caution IS NULL THEN g.score END DESC NULLS LAST, c.formed_on NULLS LAST, c.display_name, c.id"
+        : "c.license_count DESC, c.formed_on NULLS LAST, c.display_name, c.id";
   const [total, rows] = await Promise.all([
     cached(version, JSON.stringify([whereSql, params]), () =>
-      db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${needsSize ? withSize : members} WHERE ${whereSql}`, params),
+      db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM ${from(needsSize, needsSignals)} WHERE ${whereSql}`, params),
     ),
     // Pick the page's ids first, then read the wide columns for those rows only.
     db.query(
       `WITH page AS (
-         SELECT c.id, row_number() OVER (ORDER BY ${order}) AS pos FROM ${needsSize || f.sort === "size" ? withSize : members}
+         SELECT c.id, row_number() OVER (ORDER BY ${order}) AS pos FROM ${from(needsSize || f.sort === "size", needsSignals || f.sort === "signals")}
          WHERE ${whereSql} ORDER BY ${order} LIMIT ${limit} OFFSET ${page * limit}
        )
        SELECT c.id, c.display_name, c.county, c.hq_city, c.zip, c.formed_on::text AS formed_on, c.entity_type, c.naics, c.primary_domain, c.website_url,
@@ -119,9 +126,9 @@ export async function marketCompanies(db: Db, f: MarketFilters, version: string 
               c.identity_keys->'tx_ac_licenses' AS licenses, c.identity_keys->'tx_ac_classes' AS classes,
               c.identity_keys->'tx_ac_license_holders' AS holders, c.sole_proprietor,
               e.method AS size_method, e.confidence AS size_confidence, e.revenue_low, e.revenue_high, e.payroll, e.employees,
-              e.basis_year, EXISTS (SELECT 1 FROM shortlist s WHERE s.company_id = c.id) AS saved
+              e.basis_year, g.tier AS signal_tier, g.score AS signal_score, g.signals, g.caution AS signal_caution, EXISTS (SELECT 1 FROM shortlist s WHERE s.company_id = c.id) AS saved
        FROM page JOIN companies c ON c.id = page.id LEFT JOIN size_estimates e ON e.company_id = c.id
-       ORDER BY page.pos`,
+       LEFT JOIN sale_signals g ON g.company_id = c.id ORDER BY page.pos`,
       params,
     ),
   ]);

@@ -161,6 +161,12 @@ export function matchFranchise(groups: Map<string, Group>, rows: FranchiseRow[])
   return { matches, ambiguous };
 }
 
+/** The last day any of these licenses is valid, as an ISO date. Null when one has no readable date. */
+export function latestExpiry(licenses: LicenseRow[]): string | null {
+  const dates = licenses.map((l) => /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(l.license_expiration_date_mmddccyy ?? "")).map((m) => (m ? `${m[3]}-${m[1]}-${m[2]}` : null));
+  return dates.includes(null) ? null : (dates.sort().at(-1) ?? null);
+}
+
 const COMPANY_COLUMNS = {
   id: "text", display_name: "text", name_norm: "text", hq_state: "text", county: "text", hq_city: "text", address: "text", zip: "text",
   formed_on: "date", entity_type: "text", naics: "text", identity_keys: "jsonb", market_key: "text",
@@ -235,6 +241,7 @@ export async function importTexasHvac(db: Db, log: (line: string) => void = () =
         tx_ac_licenses: g.licenses.map((l) => l.license_number).sort((a, b) => Number(a) - Number(b)),
         tx_ac_license_holders: [...new Set(g.licenses.map((l) => l.owner_name).filter(Boolean))],
         tx_ac_classes: [...new Set(g.licenses.map((l) => licenseClass(l.license_subtype)).filter(Boolean))].sort(),
+        tx_ac_expires: latestExpiry(g.licenses),
         sole_proprietor: g.soleProprietor,
         ...(f ? { tx_taxpayer_number: f.taxpayer_number, tx_sos_file_number: f.secretary_of_state_sos_or_coa_file_number ?? null } : {}),
       },

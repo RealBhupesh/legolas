@@ -1,11 +1,15 @@
-import { titleCase } from "./ui";
+// Client-safe: the pages, the weekly update and its Slack and email text all word changes the same way.
+
+export function titleCase(s: string): string {
+  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+}
+export const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 
 const holder = (h: string) => {
   const m = /^([^,]+),\s*(.+)$/.exec(h);
   return titleCase(m ? `${m[2]} ${m[1]}` : h);
 };
 const list = (v: unknown) => (Array.isArray(v) ? (v as string[]) : []);
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** License holders are filed as "LAST, FIRST". */
 export const holderName = holder;

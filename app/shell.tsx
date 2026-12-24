@@ -23,6 +23,7 @@ const NAV: Array<{ href: string; label: string; icon: IconName; api: string; adm
   { href: "/", label: "New search", icon: "plus", api: "/api/runs" },
   { href: "/market", label: "Market", icon: "market", api: "/api/market?kind=business" },
   { href: "/shortlist", label: "Pipeline", icon: "pipeline", api: "/api/shortlist" },
+  { href: "/updates", label: "Updates", icon: "bell", api: "/api/updates" },
   { href: "/admin", label: "Admin", icon: "admin", api: "/api/users", admin: true },
 ];
 

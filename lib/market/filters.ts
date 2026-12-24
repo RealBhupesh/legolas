@@ -7,6 +7,8 @@ export function marketFiltersFromParams(p: URLSearchParams): MarketFilters {
   const website = p.get("website");
   const kind = p.get("kind");
   const size = p.get("size");
+  const signals = p.get("signals");
+  const sort = p.get("sort");
   const millions = (k: string) => (Number(p.get(k)) > 0 ? Number(p.get(k)) * 1e6 : null);
   return {
     q: p.get("q")?.slice(0, 100) ?? "",
@@ -17,7 +19,8 @@ export function marketFiltersFromParams(p: URLSearchParams): MarketFilters {
     revenueMin: millions("revenue_min"),
     revenueMax: millions("revenue_max"),
     sizeBasis: size === "ppp" || size === "any" ? size : "",
-    sort: p.get("sort") === "size" ? "size" : "licenses",
+    signals: signals === "strong" || signals === "some" ? signals : "",
+    sort: sort === "size" || sort === "signals" ? sort : "licenses",
     page: Number(p.get("page")) || 1,
   };
 }
@@ -38,6 +41,7 @@ export function describeFilters(f: MarketFilters): string {
   else if (f.revenueMin) parts.push(`estimated revenue reaching ${money(f.revenueMin)} or more`);
   else if (f.revenueMax) parts.push(`estimated revenue starting at ${money(f.revenueMax)} or less`);
   if (f.sizeBasis === "ppp") parts.push("sized from their own PPP loan");
-  const order = f.sort === "size" ? "largest estimate first" : "most licenses first";
+  if (f.signals) parts.push(f.signals === "strong" ? "with strong sale signals" : "with sale signals");
+  const order = f.sort === "size" ? "largest estimate first" : f.sort === "signals" ? "strongest sale signals first" : "most licenses first";
   return `Texas HVAC contractors${parts.length ? ` ${parts.join(", ")}` : ""} (${order})`;
 }

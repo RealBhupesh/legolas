@@ -4,13 +4,13 @@ import { use, useMemo, useState } from "react";
 import type { Stage } from "@/lib/pipeline-stages";
 import type { CompanyFact, FinancialFact, MissingItem, ResultGroup, ScorePart } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "../../api-client";
-import { describeEvent, holderName } from "../../events";
+import { describeEvent, holderName } from "@/lib/events";
 import { FactList, FinancialList, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
 import type { Me } from "../../shell";
 import {
-  ago, Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
-  type PipelineItem, type TeamMember,
+  ago, Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
+  type PipelineItem, type SaleSignals, type TeamMember,
 } from "../../ui";
 
 interface CompanyData {
@@ -35,6 +35,7 @@ interface CompanyData {
     first_seen_at: string;
   };
   size: { method: "ppp" | "model"; confidence: string; revenue_low: number; revenue_high: number; employees: number | null; basis_year: number | null; detail: SizeDetail } | null;
+  signals: SaleSignals | null;
   shortlist: { stage: Stage; owner_id: string | null; added_at: string } | null;
   runs: Array<{ run_id: string; thesis_text: string; created_at: string; status: string; result_group: ResultGroup | null; score: number | null; score_parts: ScorePart[] | null; missing: MissingItem[] | null; group_reason: string | null }>;
   snapshots: Array<PageRef & { run_id: string | null }>;
@@ -130,6 +131,8 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
             </Section>
           )}
 
+          {data.signals && <SignalSection s={data.signals} />}
+
           <Section title="Details">
             <dl className="grid gap-x-8 text-[13px] sm:grid-cols-2">
               <Detail label="Address" value={(c.address || c.zip) && [c.address && titleCase(c.address), c.hq_city, c.zip].filter(Boolean).join(", ")} />
@@ -204,6 +207,25 @@ function Detail({ label, value }: { label: string; value: string | null | undefi
       <dt className="muted">{label}</dt>
       <dd className="break-words">{value}</dd>
     </div>
+  );
+}
+
+function SignalSection({ s }: { s: SaleSignals }) {
+  return (
+    <Section title="Sale signals" aside={<SignalBadge tier={s.tier} caution={s.caution} />}>
+      {s.caution && <p className="mb-3 text-[13px]">{s.caution}.</p>}
+      <ul className="space-y-1.5 text-[13px]">
+        {s.signals.map((x) => (
+          <li key={x.key} className="flex gap-4">
+            <span className="flex-1">{x.text}</span>
+            <span className="muted">+{x.points}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="muted mt-3 text-xs">
+        {s.signals.length > 0 && `${s.score} points; 25 counts as some and 45 as strong. `}Signs from public records that an owner may be open to a sale. They do not mean the company is for sale, and the points have not been tested against real sales.
+      </p>
+    </Section>
   );
 }
 

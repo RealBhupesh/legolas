@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { STAGE_LABEL, STAGES, type Stage } from "@/lib/pipeline-stages";
 import { prefetch, useApi } from "../api-client";
 import { Icon } from "../icons";
-import { Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, SaveButton, Skeleton, StageSelect, titleCase, updatePipeline, type PipelineItem, type TeamMember } from "../ui";
+import { Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, SaveButton, SignalBadge, Skeleton, StageSelect, titleCase, updatePipeline, type PipelineItem, type TeamMember } from "../ui";
 
 export default function PipelinePage() {
   const { data, error: loadError } = useApi<{ items: PipelineItem[]; team: TeamMember[] }>("/api/shortlist");
@@ -71,6 +71,7 @@ export default function PipelinePage() {
                 <th>Owner</th>
                 <th>Result</th>
                 <th>Est. revenue</th>
+                <th>Sale signals</th>
                 <th>Added</th>
                 <th>
                   <span className="sr-only">Remove</span>
@@ -100,6 +101,7 @@ export default function PipelinePage() {
                     )}
                   </td>
                   <td className="whitespace-nowrap">{estimate(i) ?? <span className="muted">—</span>}</td>
+                  <td>{i.signal_tier || i.signal_caution ? <SignalBadge tier={i.signal_tier} caution={i.signal_caution} /> : <span className="muted">—</span>}</td>
                   <td className="muted whitespace-nowrap">{fmtDate(i.added_at)}</td>
                   <td className="text-right">
                     <SaveButton companyId={i.company_id} name={i.display_name} saved onError={setError} />
@@ -173,6 +175,7 @@ function Board({ items, team, change }: { items: PipelineItem[]; team: TeamMembe
                   <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                     {i.score !== null && <span title={i.group_reason ?? undefined}>Score {i.score}</span>}
                     {estimate(i) && <span title="Estimated revenue">{estimate(i)}</span>}
+                    {i.signal_caution ? <SignalBadge tier={null} caution={i.signal_caution} /> : i.signal_tier === "strong" && <span className="badge badge-ok">Strong sale signals</span>}
                     {i.notes > 0 && (
                       <span className="muted inline-flex items-center gap-1" title={`${i.notes} notes`}>
                         <Icon name="note" size={12} />

@@ -27,6 +27,8 @@ const ACTION_LABEL: Record<string, string> = {
   "note.delete": "Deleted a note",
   "view.save": "Saved a Market view",
   "view.delete": "Deleted a Market view",
+  "updates.settings": "Changed weekly update settings",
+  "updates.test": "Sent a test update",
   "export.run_csv": "Exported a run",
   "export.shortlist_csv": "Exported the pipeline",
   "export.market_csv": "Exported the Market",

@@ -2,6 +2,7 @@ import { hostname } from "node:os";
 import { getDb } from "../db";
 import { RUNTIME } from "../config";
 import { HANDLERS, isJobKind, RetryableJobError } from "./handlers";
+import { scheduleWeekly } from "../weekly";
 import { claim, complete, enqueue, extendLease, fail, heartbeat, type Job } from "./queue";
 
 /**
@@ -58,6 +59,7 @@ export async function runOneJob(workerId: string, log: (l: string) => void): Pro
         dedupeKey: job.dedupe_key,
         createdBy: job.created_by,
         delayMs: f.delayMs,
+        maxAttempts: f.maxAttempts,
       });
     }
     log(logLine("job.done", { job: job.id, ms: Date.now() - started, followUps: followUps.length }));
@@ -78,12 +80,17 @@ export async function runWorker(o: WorkerOptions = {}): Promise<void> {
   const pollMs = o.pollMs ?? 2000;
   let done = 0;
   let lastBeat = 0;
+  let lastSchedule = 0;
   log(logLine("worker.start", { worker: workerId }));
   while (!o.signal?.aborted) {
     try {
       if (Date.now() - lastBeat > 15_000) {
         await heartbeat(await getDb(), workerId, done);
         lastBeat = Date.now();
+      }
+      if (Date.now() - lastSchedule > 5 * 60_000) {
+        lastSchedule = Date.now();
+        await scheduleWeekly(await getDb());
       }
       const job = await runOneJob(workerId, log);
       if (job) {

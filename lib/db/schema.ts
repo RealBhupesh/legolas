@@ -304,4 +304,33 @@ CREATE TABLE IF NOT EXISTS saved_views (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS company_events_detected ON company_events (detected_at DESC);
+
+-- Public-record signs that an owner may be open to a sale. Recomputed as a whole, never edited.
+CREATE TABLE IF NOT EXISTS sale_signals (
+  company_id text PRIMARY KEY REFERENCES companies(id),
+  score int NOT NULL,
+  tier text,
+  signals jsonb NOT NULL,
+  caution text,
+  tier_since timestamptz NOT NULL,
+  computed_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sale_signals_score ON sale_signals (score DESC) WHERE tier IS NOT NULL;
+
+-- Weekly updates: one per week for the whole team, and who each one has reached.
+CREATE TABLE IF NOT EXISTS digests (
+  id text PRIMARY KEY,
+  slot timestamptz NOT NULL UNIQUE,
+  period_from timestamptz NOT NULL,
+  period_to timestamptz NOT NULL,
+  content jsonb NOT NULL
+);
+CREATE TABLE IF NOT EXISTS digest_deliveries (
+  digest_id text NOT NULL REFERENCES digests(id),
+  target text NOT NULL,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (digest_id, target)
+);
+CREATE TABLE IF NOT EXISTS app_state (key text PRIMARY KEY, value jsonb NOT NULL);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS weekly_email boolean NOT NULL DEFAULT false;
 `;

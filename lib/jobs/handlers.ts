@@ -2,11 +2,13 @@ import type { Db } from "../db";
 import * as repo from "../db/repo";
 import { importTexasHvac } from "../market/import";
 import { importPpp, relinkPpp } from "../market/ppp";
+import { refreshSignals } from "../market/signals";
 import { computeSizeEstimates } from "../market/size";
 import { findWebsite, nextCompaniesNeedingWebsite, saveWebsiteDecision, type WebsiteDecision } from "../market/websites";
 import { LimitError } from "../limits";
 import { mapPool } from "../pool";
 import { audit } from "../users";
+import { deliverDigest, storeDigest } from "../weekly";
 import { continueRun, discoverMore, type BatchOutcome } from "../pipeline";
 
 /**
@@ -18,6 +20,7 @@ export interface FollowUp {
   kind: JobKind;
   payload: Record<string, unknown>;
   delayMs?: number;
+  maxAttempts?: number;
 }
 
 export type JobKind =
@@ -26,7 +29,10 @@ export type JobKind =
   | "market.import_tx_hvac"
   | "market.find_websites"
   | "market.import_ppp"
-  | "market.estimate_sizes";
+  | "market.estimate_sizes"
+  | "market.signals"
+  | "market.weekly_refresh"
+  | "weekly.send";
 
 export class RetryableJobError extends Error {}
 
@@ -84,6 +90,36 @@ export const HANDLERS: Record<JobKind, (db: Db, payload: Record<string, unknown>
     if (!payload.relinked) await relinkPpp(db, log);
     const stats = await computeSizeEstimates(db, log);
     await audit(db, null, "market.estimate_sizes", { type: "market", id: "tx-hvac" }, { ...stats, model: stats.model ? { ...stats.model } : null });
+    await refreshSignals(db);
+    return [];
+  },
+
+  /** Work out every company's sale signals from records already stored. Free, under a second. */
+  async "market.signals"(db) {
+    await refreshSignals(db);
+    return [];
+  },
+
+  /**
+   * Monday's refresh, then this week's update. The update goes out even when the state's portal
+   * is down, and says that its records are older.
+   */
+  async "market.weekly_refresh"(db, payload) {
+    let error: string | null = null;
+    try {
+      await HANDLERS["market.import_tx_hvac"](db, {});
+    } catch (e) {
+      error = ((e as Error)?.message ?? String(e)).slice(0, 300);
+      log(`weekly refresh failed: ${error}`);
+    }
+    await HANDLERS["market.estimate_sizes"](db, {});
+    // Enough retries to outlast about an hour of Slack or mail trouble.
+    return [{ kind: "weekly.send", payload: { slot: payload.slot, error }, maxAttempts: 10 }];
+  },
+
+  async "weekly.send"(db, payload) {
+    const digest = await storeDigest(db, String(payload.slot), typeof payload.error === "string" ? payload.error : null);
+    await deliverDigest(db, digest);
     return [];
   },
 
@@ -139,6 +175,8 @@ export const HANDLERS: Record<JobKind, (db: Db, payload: Record<string, unknown>
     if (!(await repo.getRun(db, runId))) return [];
     if ((await repo.pendingCount(db, runId)) === 0) return [];
     const outcome = await withRunLease(db, runId, () => continueRun(db, runId));
+    // Checked pages can show who owns a company, which changes its sale signals.
+    await refreshSignals(db);
     return honorStop(db, runId, nextStep(runId, outcome));
   },
 };
