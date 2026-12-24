@@ -333,4 +333,12 @@ CREATE TABLE IF NOT EXISTS digest_deliveries (
 );
 CREATE TABLE IF NOT EXISTS app_state (key text PRIMARY KEY, value jsonb NOT NULL);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS weekly_email boolean NOT NULL DEFAULT false;
+-- Raised when a password changes, which ends every session signed in before that.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS session_version int NOT NULL DEFAULT 1;
+-- Only a hash of each reset link is stored, so reading this table does not let anyone in.
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES users(id),
+  expires_at timestamptz NOT NULL
+);
 `;

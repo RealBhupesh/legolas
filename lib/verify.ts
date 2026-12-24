@@ -169,7 +169,7 @@ function baseChecks(
 
 export function isSupportedContentType(ct: string): boolean {
   const c = ct.toLowerCase();
-  return c.startsWith("text/html") || c.startsWith("text/plain") || c === "text";
+  return c.startsWith("text/html") || c.startsWith("text/plain") || c === "text" || c === "application/pdf";
 }
 
 export interface FinancialClaim extends BaseFactInput {

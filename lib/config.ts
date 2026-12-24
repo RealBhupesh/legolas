@@ -38,6 +38,11 @@ export const BOUNDS = {
   companyPageFetches: 3,
   fetchTimeoutMs: 15_000,
   fetchMaxBytes: 2_000_000,
+  pdfMaxBytes: 15_000_000,
+  /** Pages read from the front of a PDF. */
+  pdfPages: 60,
+  /** A page with less text than this is treated as unread, and other ways of reading it are tried. */
+  thinChars: 300,
   /** Stored page text cap. */
   pageTextChars: 40_000,
   /** Per-page text sent to the extraction model (keeps a company within Groq TPM limits). */

@@ -37,6 +37,7 @@ cp .env.example .env.local   # then fill in the values
 | `DATABASE_URL` | Optional. If empty, an embedded Postgres (PGlite) is stored in `./.data/pglite`. Only one process can open PGlite at a time, so stop the server before running the CLI scripts. |
 | `WORKER_MODE` | Optional. `inline` runs the background worker inside the web server; `external` expects `npm run worker` as its own process. Default: `inline` with PGlite, `external` with `DATABASE_URL`. |
 | `APP_URL`, `SLACK_WEBHOOK_URL`, `SMTP_URL`, `EMAIL_FROM` | Optional. Where the weekly update is sent, and the address its links use. See [Weekly updates](#weekly-updates). |
+| `BROWSER_PATH` | Optional. A Chrome or Chromium program, used to open pages that send nothing without JavaScript. It reaches the web only through a proxy that refuses private addresses. Chrome's own sandbox stays on unless `BROWSER_NO_SANDBOX=1`, which some containers need. |
 | `DATABASE_POOL_SIZE` | Optional. Postgres connections per process (default 5). |
 | `*_LIMIT*` | Spend and search caps (defaults: $3 and 25 searches per run, $10 and 100 searches per day, 12 companies per run). A full 12-company run is roughly 16 searches (about $0.13 at pay-as-you-go) plus well under $0.10 of Groq tokens. |
 
@@ -195,17 +196,21 @@ To host the parts separately:
 4. **Monitoring**: point an uptime monitor at `/api/health`. It answers 503 when the database is unreachable, or when jobs are waiting and no worker has checked in for 2 minutes. Worker logs are one JSON object per line (`job.start`, `job.done`, `job.retry`, `job.failed`), ready for any log service.
 5. **Model limits**: on a paid Groq tier, raise `GROQ_TPM_LIMIT` to your key's tokens-per-minute so prompts carry more page text and companies run 3 at a time. Raise the spend caps to match your budget.
 
+## Reading pages safely
+
+Pages come from strangers, so every request for one goes through `lib/web/guard.ts`. It refuses private and local addresses, checks them while connecting and uses exactly the addresses it checked, so a DNS server can't swap one in afterwards. Each redirect is checked again. `robots.txt` is followed for the bot name `Legolas`. PDFs are parsed in a separate thread with a memory cap and a time limit.
+
 ## Data kept over time
 
 Companies are permanent records shared by every run, matched on their own website's domain plus a normalized name. Each one has `first_seen_at` and `last_seen_at`. Every page fetch is stored as its own dated snapshot with a SHA-256 `content_hash` and is never overwritten, so a later re-check can tell what changed. `company_events` holds dated events about a company, for now the changes found in the license records. `digests` keeps every weekly update. `GET /api/companies/<id>` returns everything the company page shows.
 
 ## Known limits
 
-- PDFs are stored but not read; their figures show as "Can't read format".
-- The fetcher does not run JavaScript, so some sites return little text even after the Tavily fallback. Those companies are flagged "thin evidence".
+- Scanned PDFs, and ones over 15 MB, can't be read; their figures show as "Can't read format". Only the first 60 pages are read.
+- Without `BROWSER_PATH`, the fetcher does not run JavaScript, so some sites return little text even after the Tavily fallback. Those companies are flagged "thin evidence".
 - On Groq's free tier (8,000 tokens per minute) the model sees roughly 12,000 characters of page text per company, split across its pages, and batches run one company at a time with waits for the rate limit. A Developer-tier key with `GROQ_TPM_LIMIT` raised lets it read up to 12,000 characters per page and run 3 companies at once.
-- The address check runs before each request, but Node's fetch resolves DNS again, so a hostile DNS server could still swap addresses between the two (DNS rebinding). Run it on a host with no sensitive internal services.
-- robots.txt is not consulted.
+- A site whose `robots.txt` asks bots to stay away is not read, directly or through Tavily. Its companies show thinner evidence.
+- Behind an outbound proxy (`NODE_USE_ENV_PROXY=1`), the proxy resolves names, so its own rules decide which addresses pages can come from.
 - Many private companies publish no financials, so Needs checking is often the largest group. That is an honest result.
 - Currency is USD only when the quote shows "$" on a US page. Other currencies are kept as written and never converted.
 - Entity matching is a heuristic. On the company's own domain it accepts quotes that don't name another business.
@@ -215,8 +220,6 @@ Companies are permanent records shared by every run, matched on their own websit
 - License changes are only as good as the grouping: a business that renames itself or changes county shows up as one company lapsing and another taking over its license.
 - Notes, stages, owners and saved views are shared by everyone who can sign in. People can delete only their own notes and views; admins can delete any.
 - The sign-in limit is per email, so someone who knows an email can lock it out for 15 minutes at a time.
-- Changing a password doesn't end sessions already open (they last up to 12 hours). Turning the account off does.
-- There is no self-service password reset. An admin sets a new password (`PATCH /api/users/<id>`) or runs `npm run user:add`.
 
 ## Changes from PLAN.md
 

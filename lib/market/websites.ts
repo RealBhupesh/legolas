@@ -4,7 +4,7 @@ import { newId, type Db } from "../db";
 import { savePage } from "../db/repo";
 import { identityDomain, registrableDomain } from "../domains";
 import { normalizeForMatch, normalizeName, siteNamesCompany, textNamesCompany } from "../text";
-import { fetchPage } from "../web/fetch";
+import { fetchPage, ROBOTS_ERROR } from "../web/fetch";
 import { tavilyExtract, tavilySearch } from "../web/tavily";
 import { COMMON_NAME_WORDS, TX_HVAC } from "./import";
 
@@ -76,7 +76,7 @@ export async function findWebsite(
     let page = await fetchPage(home, Date.now() + 20_000);
     let text = page.error ? "" : page.text;
     let via = "fetch";
-    if (!text || text.length < 200) {
+    if ((!text || text.length < 200) && page.error !== ROBOTS_ERROR) {
       // Blocked, timed out or thin: try the search provider's extractor once (1 credit per 5 pages).
       const [ex] = await tavilyExtract(ctx, "market:website_extract", [home]);
       if (ex?.text && ex.text.length >= 200) {

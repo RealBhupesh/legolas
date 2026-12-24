@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { SESSION_COOKIE, verifySessionCookie } from "./auth";
+import { createSessionCookie, SESSION_COOKIE, verifySessionCookie } from "./auth";
 import { getDb } from "./db";
 import { getUser, type User } from "./users";
 
@@ -11,10 +11,10 @@ export type Session = { sessionId: string; user: User };
  * loads the account so a disabled user is locked out at once. sessionId is the user id.
  */
 export async function requireSession(req: NextRequest): Promise<Session | NextResponse> {
-  const id = await verifySessionCookie(req.cookies.get(SESSION_COOKIE)?.value);
-  if (!id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
-  const user = await getUser(await getDb(), id);
-  if (!user || user.disabled) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const session = await verifySessionCookie(req.cookies.get(SESSION_COOKIE)?.value);
+  if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  const user = await getUser(await getDb(), session.id);
+  if (!user || user.disabled || user.session_version !== session.version) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   return { sessionId: user.id, user };
 }
 
@@ -23,6 +23,13 @@ export async function requireAdmin(req: NextRequest): Promise<Session | NextResp
   if (!("sessionId" in s)) return s;
   if (s.user.role !== "admin") return NextResponse.json({ error: "Only admins can do this." }, { status: 403 });
   return s;
+}
+
+/** Sign a person in: the cookie works until it expires, their password changes or their access is turned off. */
+export async function setSession(res: NextResponse, user: Pick<User, "id" | "session_version">): Promise<NextResponse> {
+  const { value, maxAge } = await createSessionCookie(user.id, user.session_version);
+  res.cookies.set(SESSION_COOKIE, value, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge });
+  return res;
 }
 
 /** Reject cross-site state changes: the Origin header must match the Host. */

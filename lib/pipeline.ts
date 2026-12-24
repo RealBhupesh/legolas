@@ -129,7 +129,8 @@ export async function discoverMore(db: Db, runId: string): Promise<BatchOutcome>
 }
 
 function pageFromFetch(f: FetchedPage, searchDates: Map<string, string | null>): Page {
-  const supported = !f.error && isSupportedContentType(f.content_type);
+  // A PDF without text is a scan, or was too big or too odd to read.
+  const supported = !f.error && isSupportedContentType(f.content_type) && !(f.content_type === "application/pdf" && !f.text.trim());
   const text = supported ? sanitizePageText(f.text) : "";
   return {
     id: newId("p_"),

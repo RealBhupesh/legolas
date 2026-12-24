@@ -47,7 +47,7 @@ export async function signOut() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
-  if (path === "/login") return <>{children}</>;
+  if (path === "/login" || path === "/reset") return <>{children}</>;
   return <SignedInShell path={path}>{children}</SignedInShell>;
 }
 
@@ -145,9 +145,9 @@ function SignedInShell({ path, children }: { path: string; children: React.React
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-semibold" style={{ background: "var(--accent-bg)", color: "var(--accent)" }}>
             {(user?.name || user?.email || " ")[0].toUpperCase()}
           </span>
-          <span className="min-w-0 flex-1 truncate text-[13px]" title={user?.email}>
+          <Link href="/account" className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--ink)" }} title={`${user?.email ?? ""}: your account`}>
             {user?.name || user?.email}
-          </span>
+          </Link>
           <ThemeButton />
           <button className="icon-btn" aria-label="Sign out" title="Sign out" onClick={signOut}>
             <Icon name="out" />

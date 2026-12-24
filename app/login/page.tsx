@@ -6,13 +6,14 @@ import { ErrorNote } from "../ui";
 
 export default function LoginPage() {
   const [setup, setSetup] = useState(false);
+  const [canReset, setCanReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     fetch("/api/login")
       .then((r) => r.json())
-      .then((d) => setSetup(Boolean(d.setup)))
+      .then((d) => (setSetup(Boolean(d.setup)), setCanReset(Boolean(d.can_reset))))
       .catch(() => {});
   }, []);
 
@@ -60,6 +61,9 @@ export default function LoginPage() {
         <button className="btn btn-primary w-full" disabled={busy}>
           {busy ? "Signing in…" : setup ? "Create admin and sign in" : "Sign in"}
         </button>
+        {!setup && (
+          <p className="muted text-center text-[13px]">{canReset ? <a href="/reset">Forgot your password?</a> : "Forgot your password? Ask an admin to set a new one."}</p>
+        )}
       </form>
     </main>
   );

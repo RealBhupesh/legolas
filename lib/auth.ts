@@ -1,8 +1,8 @@
 /**
  * Signed, httpOnly session cookies. Web Crypto only, so the same code runs in middleware
- * (edge runtime) and in route handlers (node). Cookie: "<userId>.<expiresMs>.<hmac>".
+ * (edge runtime) and in route handlers (node). Cookie: "<userId>.<version>.<expiresMs>.<hmac>".
  * Middleware only checks the signature; route handlers also load the user and reject
- * disabled accounts (see requireUser in lib/http.ts).
+ * disabled accounts and sessions from before a password change (see requireSession in lib/http.ts).
  */
 export const SESSION_COOKIE = "dd_session";
 const TTL_MS = 12 * 60 * 60 * 1000;
@@ -28,27 +28,26 @@ function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function createSessionCookie(userId: string): Promise<{ value: string; maxAge: number }> {
+export async function createSessionCookie(userId: string, version: number): Promise<{ value: string; maxAge: number }> {
   if (!/^[A-Za-z0-9_]+$/.test(userId)) throw new Error("bad user id");
-  const id = userId;
   const exp = Date.now() + TTL_MS;
-  const payload = `${id}.${exp}`;
+  const payload = `${userId}.${Math.trunc(version)}.${exp}`;
   return { value: `${payload}.${await hmac(payload)}`, maxAge: Math.floor(TTL_MS / 1000) };
 }
 
-/** Returns the user id when the cookie is valid and unexpired, else null. */
-export async function verifySessionCookie(value: string | undefined | null): Promise<string | null> {
+/** The user id and session version when the cookie is valid and unexpired, else null. */
+export async function verifySessionCookie(value: string | undefined | null): Promise<{ id: string; version: number } | null> {
   if (!value) return null;
   const parts = value.split(".");
-  if (parts.length !== 3) return null;
-  const [id, exp, sig] = parts;
+  if (parts.length !== 4) return null;
+  const [id, version, exp, sig] = parts;
   if (!/^\d+$/.test(exp) || Number(exp) < Date.now()) return null;
   try {
-    if (!safeEqual(sig, await hmac(`${id}.${exp}`))) return null;
+    if (!safeEqual(sig, await hmac(`${id}.${version}.${exp}`))) return null;
   } catch {
     return null;
   }
-  return id;
+  return { id, version: Number(version) };
 }
 
 /**

@@ -17,6 +17,9 @@ const ACTION_LABEL: Record<string, string> = {
   "user.bootstrap_admin": "Created the first admin",
   "user.create": "Added a user",
   "user.update": "Changed a user",
+  "user.password_change": "Changed their password",
+  "user.password_reset": "Reset their password",
+  "user.password_reset_failed": "Couldn't send a reset email",
   "run.create": "Started a run",
   "run.continue": "Queued more work",
   "run.stop": "Stopped a run",
@@ -62,10 +65,11 @@ export default function AdminPage() {
   const users = people?.users;
   const queue = log?.queue;
 
-  async function patch(u: User, body: Partial<Pick<User, "role" | "disabled">>) {
+  async function patch(u: User, body: Partial<Pick<User, "role" | "disabled">> & { password?: string }, done?: string) {
     setNotice(null);
     try {
       await send("PATCH", `/api/users/${encodeURIComponent(u.id)}`, body);
+      if (done) setNotice({ text: done });
     } catch (e) {
       setNotice({ text: (e as Error).message, bad: true });
     }
@@ -147,10 +151,22 @@ export default function AdminPage() {
                     <td className="muted whitespace-nowrap">
                       <When at={u.last_login_at} />
                     </td>
-                    <td className="text-right">
+                    <td>
+                      <div className="flex justify-end gap-2">
+                      <Popover align="right" trigger="Set password">
+                        {(close) => (
+                          <SetPassword
+                            onSet={async (password) => {
+                              close();
+                              await patch(u, { password }, `New password set for ${u.email}. Share it with them directly; their open sessions were signed out.`);
+                            }}
+                          />
+                        )}
+                      </Popover>
                       <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
                         {u.disabled ? "Turn access back on" : "Turn off access"}
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -244,6 +260,21 @@ export default function AdminPage() {
           </>
         ))}
     </div>
+  );
+}
+
+function SetPassword({ onSet }: { onSet: (password: string) => void }) {
+  return (
+    <form
+      className="w-64 space-y-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSet((e.currentTarget.elements.namedItem("new-password") as HTMLInputElement).value);
+      }}
+    >
+      <input name="new-password" className="input w-full" type="text" autoComplete="off" autoFocus minLength={12} required aria-label="New password" placeholder="New password, 12+ characters" />
+      <button className="btn btn-primary w-full">Set password</button>
+    </form>
   );
 }
 
