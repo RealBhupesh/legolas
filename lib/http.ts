@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { createSessionCookie, SESSION_COOKIE, verifySessionCookie } from "./auth";
 import { getDb } from "./db";
+import { demoMode } from "./demo/mode";
 import { getUser, type User } from "./users";
 
 export type Session = { sessionId: string; user: User };
@@ -15,6 +16,7 @@ export async function requireSession(req: NextRequest): Promise<Session | NextRe
   if (!session) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const user = await getUser(await getDb(), session.id);
   if (!user || user.disabled || user.session_version !== session.version) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  if (demoMode() === "readonly" && req.method !== "GET") return NextResponse.json({ error: "This is a read-only demo. Run your own copy to make changes." }, { status: 403 });
   return { sessionId: user.id, user };
 }
 

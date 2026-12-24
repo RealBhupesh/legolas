@@ -55,7 +55,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 function SignedInShell({ path, children }: { path: string; children: React.ReactNode }) {
   const [menu, setMenu] = useState(false);
   const [palette, setPalette] = useState(false);
-  const { data: me } = useApi<{ user: Me }>("/api/me");
+  const { data: me } = useApi<{ user: Me; demo: "open" | "readonly" | null }>("/api/me");
   const { data: runData } = useApi<{ runs: RunListItem[] }>("/api/runs");
   const working = runData?.runs.some((r) => r.working);
   useApi("/api/runs", { pollMs: working ? 8000 : null });
@@ -157,6 +157,12 @@ function SignedInShell({ path, children }: { path: string; children: React.React
       </aside>
 
       <main id="main" className="mx-auto max-w-[1240px] px-4 pb-20 pt-6 sm:px-8 lg:pt-8">
+        {me?.demo && (
+          <p className="mb-6 rounded-lg px-3 py-2 text-[13px]" style={{ background: "var(--accent-bg)" }}>
+            <span className="font-medium">Demo.</span> Every company, person and figure here is made up.{me.demo === "readonly" && " Changes are switched off."}{" "}
+            <a href="https://github.com/RealBhupesh/legolas">Run your own copy</a> to use real data.
+          </p>
+        )}
         {children}
       </main>
       {palette && <CommandPalette onClose={() => setPalette(false)} isAdmin={user?.role === "admin"} />}

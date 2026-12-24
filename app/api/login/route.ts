@@ -1,9 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { checkPassword } from "@/lib/auth";
+import { DEMO_USER, demoMode } from "@/lib/demo/mode";
 import { getDb } from "@/lib/db";
 import { sameOrigin, setSession } from "@/lib/http";
 import { canEmailReset } from "@/lib/password-reset";
-import { allowLoginAttempt, audit, clearLoginAttempts, authenticate, countUsers, createUser, normalizeEmail, UserError, validEmail, type User } from "@/lib/users";
+import { allowLoginAttempt, audit, clearLoginAttempts, authenticate, countUsers, createUser, getUser, normalizeEmail, UserError, validEmail, type User } from "@/lib/users";
 
 export const runtime = "nodejs";
 
@@ -13,7 +14,12 @@ export const runtime = "nodejs";
  */
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return NextResponse.json({ error: "bad origin" }, { status: 403 });
-  const body = (await req.json().catch(() => ({}))) as { email?: unknown; password?: unknown };
+  const body = (await req.json().catch(() => ({}))) as { email?: unknown; password?: unknown; demo?: unknown };
+  if (body.demo === true && demoMode()) {
+    const visitor = await getUser(await getDb(), DEMO_USER);
+    if (!visitor) return NextResponse.json({ error: "This server already has its own data, so the demo is not available on it." }, { status: 409 });
+    return setSession(NextResponse.json({ ok: true }), visitor);
+  }
   const email = typeof body.email === "string" ? normalizeEmail(body.email) : "";
   const password = typeof body.password === "string" ? body.password : "";
   if (!allowLoginAttempt(email)) {
@@ -49,5 +55,5 @@ export async function POST(req: NextRequest) {
 
 /** Tells the login page whether this is first-time setup, and whether it can offer a reset email. */
 export async function GET() {
-  return NextResponse.json({ setup: (await countUsers(await getDb())) === 0, can_reset: canEmailReset() });
+  return NextResponse.json({ setup: (await countUsers(await getDb())) === 0, can_reset: canEmailReset(), demo: demoMode() !== null });
 }

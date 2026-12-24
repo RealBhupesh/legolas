@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "spike": "tsx scripts/spike.ts",
     "try-run": "tsx scripts/try-run.ts",
-    "seed-demo": "tsx scripts/seed-demo.ts",
+    "demo": "node scripts/demo.mjs",
     "full-run": "tsx --env-file=.env.local scripts/full-run.ts",
     "worker": "tsx --env-file-if-exists=.env.local scripts/worker.ts",
     "user:add": "tsx --env-file-if-exists=.env.local scripts/add-user.ts",
