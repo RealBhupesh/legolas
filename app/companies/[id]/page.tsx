@@ -5,7 +5,7 @@ import type { Stage } from "@/lib/pipeline-stages";
 import type { CompanyFact, FinancialFact, MissingItem, ResultGroup, ScorePart } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "../../api-client";
 import { describeEvent, holderName } from "@/lib/events";
-import { isMarket, marketDef } from "@/lib/market/markets";
+import { isMarket, marketDef, TRADES } from "@/lib/market/markets";
 import { FactList, FinancialList, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
 import type { Me } from "../../shell";
@@ -147,7 +147,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
               {c.markets.map((m) => (
                 <Detail
                   key={m.market}
-                  label={c.markets.length > 1 && isMarket(m.market) ? `${marketDef(m.market).trade === "hvac" ? "HVAC" : "Electrical"} license` : "Licenses"}
+                  label={c.markets.length > 1 && isMarket(m.market) ? `${TRADES[marketDef(m.market).trade].label} license` : "Licenses"}
                   value={
                     m.licenses.length
                       ? [`${m.licenses.join(", ")}${m.classes.length ? ` (class ${m.classes.join("/")})` : ""}`, m.since && `since ${fmtDate(m.since)}`, !m.active && "no longer current"].filter(Boolean).join(", ")

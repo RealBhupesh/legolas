@@ -5,7 +5,8 @@ import { SCHEMA_SQL } from "@/lib/db/schema";
 import { groupLicenses, marketKey, matchFranchise, storeSourceRecords } from "@/lib/market/import";
 import { countyFromCode, displayName, looksLikePersonName, normalizeCounty, texasRecord, TX_COUNTIES, type FranchiseRow, type LicenseRow } from "@/lib/market/texas";
 import { oregonRecord, withRegistrations } from "@/lib/market/oregon";
-import { washingtonRecord } from "@/lib/market/washington";
+import { washingtonRecord, withFirstRegistration } from "@/lib/market/washington";
+import { distinctiveName } from "@/lib/market/import";
 import { judgeHomepage } from "@/lib/market/websites";
 
 const lic = (p: Partial<LicenseRow> & { license_number: string }) => texasRecord({ license_type: "A/C Contractor", license_subtype: "BC", ...p });
@@ -192,5 +193,26 @@ describe("website check", () => {
   });
   it("rejects a directory page that does not name the company", () => {
     expect(judgeHomepage(body("Find the best HVAC contractors in Houston, Texas."), "https://bestpros.com/", co).ok).toBe(false);
+  });
+});
+
+describe("plumbing and roofing", () => {
+  const page = (words: string) => `Cascade Works LLC, ${words}. ${"Call or write to us today. ".repeat(12)} 1 Main St, Spokane, WA 99201`;
+  const co = { display_name: "Cascade Works LLC", county: null, hq_city: "Spokane" };
+  it("accept a website only when it is about the trade", () => {
+    expect(judgeHomepage(page("roof replacement and gutters"), "https://cascadeworks.com/", co, "wa-roofing").ok).toBe(true);
+    expect(judgeHomepage(page("drain cleaning and water heaters"), "https://cascadeworks.com/", co, "wa-roofing").ok).toBe(false);
+    expect(judgeHomepage(page("drain cleaning and water heaters"), "https://cascadeworks.com/", co, "wa-plumbing").ok).toBe(true);
+  });
+  it("dates a Washington plumber from the firm's first registration, not the 2021 license", () => {
+    const row = { businessname: "OLD PIPES LLC", contractorlicensenumber: "OLDPIPL1", contractorlicensetypecode: "PC", ubi: "600000001", licenseeffectivedate: "2021-07-01T00:00:00.000" };
+    const all = [row, { ubi: "600000001", licenseeffectivedate: "1988-05-02T00:00:00.000" }, { ubi: "600000002", licenseeffectivedate: "1970-01-01T00:00:00.000" }];
+    expect(washingtonRecord(withFirstRegistration([row], all)[0]).since).toBe("1988-05-02");
+    expect(washingtonRecord(withFirstRegistration([{ ...row, ubi: undefined }], all)[0]).since).toBe("2021-07-01");
+  });
+  it("words of the trade do not make a name distinctive", () => {
+    expect(distinctiveName("Quality Plumbing & Rooter LLC")).toBe(false);
+    expect(distinctiveName("Best Roofing Exteriors LLC")).toBe(false);
+    expect(distinctiveName("Snoqualmie Roofing LLC")).toBe(true);
   });
 });

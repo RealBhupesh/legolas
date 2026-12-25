@@ -11,6 +11,7 @@ import {
   FRANCHISE_SOURCE,
   TDLR_DATASET,
   TDLR_SOURCE,
+  type TexasTrade,
   texasRecord,
   type FranchiseRow,
 } from "./texas";
@@ -34,8 +35,9 @@ export interface ImportStats {
 /** Where a market's licenses come from. */
 function sourceOf(def: MarketDef): { source: string; page: string; fetch: () => Promise<LicenseRecord[]> } {
   if (def.state === "OR") return { source: OR_SOURCE, page: `https://data.oregon.gov/d/${OR_DATASET}`, fetch: async () => (await fetchOregon(def.trade)).map(oregonRecord) };
+  if (def.state === "TX" && def.trade !== "hvac" && def.trade !== "electrical") throw new Error(`Texas has no ${def.trade} source`);
   return def.state === "TX"
-    ? { source: TDLR_SOURCE[def.trade], page: `https://data.texas.gov/d/${TDLR_DATASET}`, fetch: async () => (await fetchTexas(def.trade)).map(texasRecord) }
+    ? { source: TDLR_SOURCE[def.trade as TexasTrade], page: `https://data.texas.gov/d/${TDLR_DATASET}`, fetch: async () => (await fetchTexas(def.trade as TexasTrade)).map(texasRecord) }
     : { source: WA_SOURCE, page: `https://data.wa.gov/d/${WA_DATASET}`, fetch: async () => (await fetchWashington(def.trade)).map(washingtonRecord) };
 }
 
@@ -104,7 +106,7 @@ export function groupLicenses(rows: LicenseRecord[], state = "TX"): { groups: Ma
 
 export const COMMON_NAME_WORDS = new Set([
   "air", "aire", "heating", "heat", "cooling", "cool", "ac", "hvac", "hvacr", "mechanical", "service", "services", "company", "co",
-  "conditioning", "conditioner", "refrigeration", "and", "the", "of", "texas", "tx", "plumbing", "construction", "enterprises",
+  "conditioning", "conditioner", "refrigeration", "and", "the", "of", "texas", "tx", "plumbing", "plumber", "plumbers", "rooter", "drain", "roofing", "roof", "roofs", "exteriors", "construction", "enterprises",
   "enterprise", "systems", "system", "solutions", "comfort", "home", "homes", "energy", "contractors", "contractor", "group",
   "electric", "electrical", "washington", "wa", "oregon", "northwest", "nw", "repair", "repairs", "maintenance", "pro", "pros", "quality", "best", "star", "lone", "american",
   "general", "commercial", "residential", "climate", "control", "controls", "total", "first", "all", "one", "us", "usa",

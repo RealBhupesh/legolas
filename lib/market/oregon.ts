@@ -12,7 +12,12 @@ export const OR_DATASET = "vhbr-cuaq";
 export const OR_SOURCE = "or_bcd_contractor";
 const CCB_DATASET = "g77e-6bhs";
 const PORTAL = "https://data.oregon.gov/resource";
-const LICENSE_TYPE: Record<Trade, string> = { hvac: "LHR-Ltd Maint Contractor HVAC/R", electrical: "C-Electrical Contractor" };
+/** Oregon licenses no roofers: they are ordinary registered contractors. */
+const LICENSE_TYPES: Partial<Record<Trade, string[]>> = {
+  hvac: ["LHR-Ltd Maint Contractor HVAC/R"],
+  electrical: ["C-Electrical Contractor"],
+  plumbing: ["PB-Plumbing Contractor", "BP-Plumbing/Boiler", "PM-Plumbing/Ltd Maint Spec-LMS"],
+};
 
 export interface OregonLicense {
   licnbr: string;
@@ -86,8 +91,10 @@ export function oregonRecord(r: OregonRow): LicenseRecord {
 }
 
 export async function fetchOregon(trade: Trade): Promise<OregonRow[]> {
+  const types = LICENSE_TYPES[trade];
+  if (!types) throw new Error(`Oregon has no ${trade} license`);
   const [licenses, registrations] = await Promise.all([
-    soqlPages<OregonLicense>(PORTAL, OR_DATASET, `lic_status='Active' AND lictype='${LICENSE_TYPE[trade]}'`, "licnbr"),
+    soqlPages<OregonLicense>(PORTAL, OR_DATASET, `lic_status='Active' AND lictype in (${types.map((t) => `'${t}'`).join(",")})`, "licnbr"),
     soqlPages<OregonRegistration>(PORTAL, CCB_DATASET, "license_number IS NOT NULL", "license_number", 50_000),
   ]);
   return withRegistrations(licenses, registrations);

@@ -1,7 +1,7 @@
 import type { Db } from "../db";
 import { normalizeName } from "../text";
 import { distinctiveName, linkSources, storeSourceRecords } from "./import";
-import { isMarket, marketDef, type MarketId, type Trade } from "./markets";
+import { isMarket, marketDef, TRADES, type MarketId, type Trade } from "./markets";
 import { normalizeCounty } from "./texas";
 
 /**
@@ -74,9 +74,7 @@ function hasOddQuotes(line: string): boolean {
   return odd;
 }
 
-/** 23822: plumbing, heating and air-conditioning contractors. 23821: electrical contractors. */
-const TRADE_NAICS: Record<Trade, string> = { hvac: "23822", electrical: "23821" };
-const filedAs = (l: PppLoan, trades: readonly Trade[]) => trades.some((t) => (l.NAICSCode ?? "").startsWith(TRADE_NAICS[t]));
+const filedAs = (l: PppLoan, trades: readonly Trade[]) => trades.some((t) => (l.NAICSCode ?? "").startsWith(TRADES[t].naics));
 const STATES = ["TX", "WA", "OR"];
 /**
  * A name match alone could be a law office that shares a name with an HVAC shop, so a loan links
@@ -91,7 +89,7 @@ export function keepLoan(r: PppLoan, knownNames: Set<string>): boolean {
   if (!STATES.includes(r.BorrowerState)) return false;
   const n = normalizeName(r.BorrowerName ?? "");
   if (REDACTED.has(n)) return false;
-  return filedAs(r, ["hvac", "electrical"]) || knownNames.has(n);
+  return filedAs(r, Object.keys(TRADES) as Trade[]) || knownNames.has(n);
 }
 
 /**

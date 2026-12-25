@@ -5,7 +5,7 @@ import { isMarket, MARKET_IDS } from "../lib/market/markets";
 
 /**
  * Run the market jobs from the command line (same code as the background jobs):
- *   npm run market -- --import tx-hvac         # free: licenses + registry (or tx-electrical, wa-hvac, wa-electrical, all)
+ *   npm run market -- --import tx-hvac         # free: licenses + registry (or any market id, or all)
  *   npm run market -- --websites 50 --market tx-hvac  # one paid search per company (~$0.008 each)
  *   npm run market -- --ppp                    # free: streams SBA PPP files (~5 GB), then sizes
  *   npm run market -- --sizes                  # free: re-link stored loans, recompute size estimates

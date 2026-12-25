@@ -56,7 +56,7 @@ const OWNED: Record<string, string> = {
 /** License holders that nobody can buy. Matched on whole words of the normalized name. */
 const NOT_A_BUSINESS =
   / (church|ministr(y|ies)|diocese|isd|cisd|school district|independent school|university|school of|public schools|city of|county of|college|authority|hospital district|river authority|municipal utility|department of) /;
-const TRADE_WORD = / (air|heat|heating|cooling|conditioning|refrigeration|mechanical|electric|electrical|electrician|electricians|hvac|ac|plumbing|service|services) /;
+const TRADE_WORD = / (air|heat|heating|cooling|conditioning|refrigeration|mechanical|electric|electrical|electrician|electricians|hvac|ac|plumbing|plumber|plumbers|rooter|roofing|roofs|roof|service|services) /;
 
 const monthYear = (d: Date) => d.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 const surname = (holder: string) => holder.split(",")[0].toLowerCase().replace(/[^a-z ]/g, "").trim();

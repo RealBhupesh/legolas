@@ -25,7 +25,7 @@ The button makes a web server and a Postgres database from `render.yaml`, on fre
 
 - **New search** (`/`): describe what you want to buy, check the criteria that were read from it, then start. **Reuse** on any run starts a new one from the same criteria without paying to read the thesis again.
 - **Run** (`/runs/<id>`): results fill in as each company is checked, beside a live activity log and the cost so far. Click a company for its evidence; `j` and `k` move to the next and previous one, `Esc` closes.
-- **Market** (`/market`): licensed HVAC and electrical contractors in Texas, Washington and Oregon, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
+- **Market** (`/market`): licensed HVAC, electrical, plumbing and roofing contractors in Texas, Washington and Oregon, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
 - **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
 - **Lists** (`/lists`): bring in companies you already have, from a CSV file or pasted rows. Each is matched to the public record where the match is certain, and a run can check the whole list.
 - **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner and a next step with its due date. Company pages keep contacts. The pipeline can be exported or [sent to HubSpot](#hubspot).
@@ -170,8 +170,13 @@ The **Market** page lists every company holding a current state license, so a se
 | Washington electrical | L&I electrical contractor licenses (same file) | 4,731 | principal, phone, address, first licensed date |
 | Oregon HVAC | Building Codes Division, HVAC/R maintenance licenses (data.oregon.gov `vhbr-cuaq`) | 492 | address; phone, start date and responsible person from the Construction Contractors Board (`g77e-6bhs`) where name and zip match one registration |
 | Oregon electrical | Building Codes Division, electrical contractor licenses (same files) | 1,455 | same |
+| Washington plumbing | L&I plumbing contractor licenses (same file as Washington HVAC) | 2,031 | principal, phone, address, first registration date |
+| Washington roofing | L&I contractors with a roofing specialty (same file) | 532 | same |
+| Oregon plumbing | Building Codes Division, plumbing contractor licenses (same files as Oregon HVAC) | 2,041 | same as Oregon HVAC |
 
-The Washington and Oregon HVAC lists are incomplete. In Washington many firms do HVAC work under a general registration, which doesn't say so. Oregon has no general HVAC license, only one for the electrical side of the work.
+The Washington and Oregon HVAC lists, and Washington roofing, are incomplete. In Washington many firms do HVAC work under a general registration, which doesn't say so. Oregon has no general HVAC license, only one for the electrical side of the work.
+
+Texas licenses plumbers through a separate board that isn't on its data portal, and neither Texas nor Oregon licenses roofers.
 
 Connecticut and Delaware also publish license files, but they license people, not firms, so they can't give a list of companies.
 
@@ -185,7 +190,7 @@ How a market is built:
 Raw records go into `source_records`, append-only: a new row only when a record's content changes. Each re-import is also compared with the one before, and what changed is written to `company_events`: `market.joined`, `market.left`, `license.transferred`, `license.count_changed` and `license.holders_changed`. The first import reports nothing, because there is nothing to compare it with. `company_sources` records which outside record belongs to which company and why.
 
 ```bash
-npm run market -- --import tx-hvac                  # free, under a minute; or tx-electrical, wa-hvac, wa-electrical, or-hvac, or-electrical, all
+npm run market -- --import tx-hvac                  # free, under a minute; or tx-electrical, wa-hvac, wa-electrical, or-hvac, or-electrical, wa-plumbing, wa-roofing, or-plumbing, all
 npm run market -- --websites 50 --market tx-hvac    # one paid search per company, under the daily caps
 ```
 

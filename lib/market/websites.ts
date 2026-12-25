@@ -7,7 +7,7 @@ import { normalizeForMatch, normalizeName, normalizePhone, siteNamesCompany, tex
 import { fetchPage, ROBOTS_ERROR } from "../web/fetch";
 import { tavilyExtract, tavilySearch } from "../web/tavily";
 import { COMMON_NAME_WORDS } from "./import";
-import { DEFAULT_MARKET, marketDef, type MarketId, type Trade } from "./markets";
+import { DEFAULT_MARKET, marketDef, TRADES, type MarketId, type Trade } from "./markets";
 
 /**
  * Find a market company's own website. One search per company, then the code fetches up to
@@ -24,8 +24,9 @@ import { DEFAULT_MARKET, marketDef, type MarketId, type Trade } from "./markets"
 const TRADE_WORDS: Record<Trade, RegExp> = {
   hvac: /\b(hvac|air condition\w*|a\/c|heating|cooling|furnace|heat pump|refrigeration|ductwork|ac repair|mechanical contractor)\b/i,
   electrical: /\b(electrician\w*|electrical|electric (service|repair|contractor)s?|rewir\w+|panel upgrades?|lighting install\w*|ev chargers?|generators?)\b/i,
+  plumbing: /\b(plumb(er|ers|ing)|water heaters?|drain cleaning|sewer|re-?pip(e|ing)|rooter|septic)\b/i,
+  roofing: /\b(roof(s|er|ers|ing)?|re-?roof\w*|shingles?|gutters?)\b/i,
 };
-const TRADE_NAME: Record<Trade, string> = { hvac: "HVAC", electrical: "electrical" };
 
 export interface WebsiteDecision {
   url: string | null;
@@ -43,7 +44,7 @@ export interface SiteCompany {
 }
 
 /** License numbers of the market's trade printed on a page. Texas contractors must show theirs in advertising. */
-const TX_LICENSE: Record<Trade, RegExp> = {
+const TX_LICENSE: Partial<Record<Trade, RegExp>> = {
   hvac: /\bTACL[A-Z]{1,2}\s*[-#:]?\s*0*(\d{3,8})(?!\d)/gi,
   electrical: /\b(?:TECL|TDLR|EC)\s*(?:lic(?:ense)?\.?)?\s*[-#:]*\s*0*(\d{4,6})(?!\d)/gi,
 };
@@ -52,7 +53,7 @@ const TX_LICENSE: Record<Trade, RegExp> = {
 export function numbersOnPage(text: string, company: SiteCompany, market: MarketId): "license" | "phone" | "other license" | null {
   const { state, trade } = marketDef(market);
   const licenses = company.licenses ?? [];
-  const printed = state === "TX" ? [...text.matchAll(TX_LICENSE[trade])].map((m) => m[1]) : [];
+  const printed = state === "TX" && TX_LICENSE[trade] ? [...text.matchAll(TX_LICENSE[trade])].map((m) => m[1]) : [];
   if (state === "TX" ? licenses.some((l) => printed.includes(l.replace(/^0+/, ""))) : licenses.some((l) => l.length >= 10 && text.toUpperCase().includes(l.toUpperCase()))) return "license";
   const phone = normalizePhone(company.phone ?? "");
   if (phone && new RegExp(`(?<!\\d)${phone.slice(0, 3)}\\D{0,3}${phone.slice(3, 6)}\\D{0,3}${phone.slice(6)}(?!\\d)`).test(text)) return "phone";
@@ -80,7 +81,7 @@ export function judgeHomepage(
   market: MarketId = DEFAULT_MARKET,
 ): { ok: boolean; reason: string } {
   const def = marketDef(market);
-  const trade = TRADE_NAME[def.trade];
+  const trade = def.trade === "hvac" ? "HVAC" : def.trade;
   if (text.length < 200) return { ok: false, reason: "too little text" };
   const numbers = numbersOnPage(text, company, market);
   if (numbers === "other license") return { ok: false, reason: "homepage shows another contractor's license number" };
@@ -113,7 +114,7 @@ export async function findWebsite(
   const place = company.hq_city ?? (company.county ? `${company.county.toLowerCase()} county` : "");
   // Quote the name without its legal suffix: pages write "Autumn Mechanical", rarely "Autumn Mechanical, Inc.".
   const core = normalizeName(company.display_name);
-  const query = `"${core}" ${def.trade === "hvac" ? "HVAC" : "electrician"} ${place} ${def.place}`.replace(/\s+/g, " ").trim();
+  const query = `"${core}" ${TRADES[def.trade].search} ${place} ${def.place}`.replace(/\s+/g, " ").trim();
   const s = await tavilySearch(ctx, "market:website_search", query, { maxResults: 8, country: "united states" });
   const tried: WebsiteDecision["tried"] = [];
 

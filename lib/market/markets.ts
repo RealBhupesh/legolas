@@ -1,5 +1,12 @@
 /** The markets that can be loaded whole from public license records. Client-safe. */
-export type Trade = "hvac" | "electrical";
+export type Trade = "hvac" | "electrical" | "plumbing" | "roofing";
+/** `naics`: the industry code its loans are filed under. HVAC and plumbing share one. */
+export const TRADES: Record<Trade, { label: string; search: string; naics: string }> = {
+  hvac: { label: "HVAC", search: "HVAC", naics: "23822" },
+  electrical: { label: "Electrical", search: "electrician", naics: "23821" },
+  plumbing: { label: "Plumbing", search: "plumber", naics: "23822" },
+  roofing: { label: "Roofing", search: "roofing", naics: "23816" },
+};
 export interface MarketDef {
   title: string;
   short: string;
@@ -73,6 +80,36 @@ export const MARKETS = {
     area: "city",
     records: "Oregon electrical contractor licenses",
     limits: "Phone, start date and responsible person come from the state's contractor registry, where a firm could be matched by name and zip code.",
+  },
+  "wa-plumbing": {
+    title: "Washington plumbing contractors",
+    short: "Washington plumbing",
+    state: "WA",
+    place: "Washington",
+    trade: "plumbing",
+    area: "city",
+    records: "Washington plumbing contractor licenses",
+    limits: "Licenses limited to pumps, irrigation or backflow testing are left out.",
+  },
+  "wa-roofing": {
+    title: "Washington roofing contractors",
+    short: "Washington roofing",
+    state: "WA",
+    place: "Washington",
+    trade: "roofing",
+    area: "city",
+    records: "Washington contractor registrations with a roofing specialty",
+    limits: "Only firms registered with a roofing specialty are listed. Firms roofing under a general registration are missing, so the real market is larger.",
+  },
+  "or-plumbing": {
+    title: "Oregon plumbing contractors",
+    short: "Oregon plumbing",
+    state: "OR",
+    place: "Oregon",
+    trade: "plumbing",
+    area: "city",
+    records: "Oregon plumbing contractor licenses",
+    limits: "Some firms here do other work too, such as excavation. Phone, start date and responsible person come from the state's contractor registry, where a firm could be matched by name and zip code.",
   },
 } as const satisfies Record<string, MarketDef>;
 

@@ -3,7 +3,7 @@ import { insertMany, newId, type Db } from "../db";
 import { normalizeName } from "../text";
 import type { EstimatedSize, MarginBenchmark } from "../types";
 import { distinctiveName } from "./import";
-import { DEFAULT_MARKET, MARKET_IDS, marketDef, type MarketId, type Trade } from "./markets";
+import { DEFAULT_MARKET, MARKET_IDS, marketDef, TRADES, type MarketId, type Trade } from "./markets";
 import { PPP_SOURCE, type PppLoan } from "./ppp";
 
 /**
@@ -32,6 +32,14 @@ const census = (naics: string) => `U.S. Census Bureau, NAICS ${naics}: 2022 Econ
 export const SIZE_BENCHMARKS: Record<Trade, typeof RATIOS & { source: string; source_url: string }> = {
   hvac: { ...RATIOS, source: census("238220"), source_url: "https://data.census.gov/profile/238220_-_Plumbing,_heating,_and_air-conditioning_contractors?g=010XX00US&codeset=naics%7E238220" },
   electrical: { ...RATIOS, source: census("238210"), source_url: "https://data.census.gov/profile?g=010XX00US&codeset=naics%7E238210" },
+  plumbing: { ...RATIOS, source: census("238220"), source_url: "https://data.census.gov/profile/238220_-_Plumbing,_heating,_and_air-conditioning_contractors?g=010XX00US&codeset=naics%7E238220" },
+  // Roofers subcontract more of the work: $69.9B receipts, $13.5B payroll and 217,014 employees in 2022,
+  // so payroll is 19% of receipts and receipts are $322k per employee.
+  roofing: {
+    payrollShareLow: 0.17, payrollShareHigh: 0.24, revenuePerEmployeeLow: 260_000, revenuePerEmployeeHigh: 380_000,
+    source: "U.S. Census Bureau, NAICS 238160: 2022 Economic Census receipts, payroll and employees",
+    source_url: "https://www2.census.gov/programs-surveys/economic-census/data/2022/sector23/EC2223BASIC.zip",
+  },
 };
 export const PPP_PAYROLL_MULTIPLE = 12 / 2.5;
 /** Self-employed (Schedule C) first-draw maximum: $100k ÷ 12 × 2.5. */
@@ -76,7 +84,7 @@ export function pppEstimate(companyId: string, loans: PppLoan[], trade: Trade = 
   const flags: string[] = [];
   if (amount >= 20_000 && amount <= SCHEDULE_C_CAP + 1 && (jobs ?? 1) <= 1) flags.push("at the self-employed loan cap: payroll at least this");
   if (jobs && payroll / jobs >= PER_EMPLOYEE_CAP * 0.99) flags.push("at the $100k-per-employee cap: payroll at least this");
-  const b = SIZE_BENCHMARKS[l.NAICSCode?.startsWith("23821") ? "electrical" : l.NAICSCode?.startsWith("23822") ? "hvac" : trade];
+  const b = SIZE_BENCHMARKS[(Object.keys(TRADES) as Trade[]).find((t) => l.NAICSCode?.startsWith(TRADES[t].naics)) ?? trade];
   let low = round(payroll / b.payrollShareHigh);
   let high = round(payroll / b.payrollShareLow);
   let crossCheck: string | null = null;

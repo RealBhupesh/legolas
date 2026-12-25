@@ -14,8 +14,10 @@ import type { LicenseRecord } from "./records";
 const PORTAL = "https://data.texas.gov/resource";
 export const TDLR_DATASET = "7358-krk7";
 export const FRANCHISE_DATASET = "9cir-efmm";
-export const TDLR_SOURCE: Record<Trade, string> = { hvac: "tx_tdlr_ac_contractor", electrical: "tx_tdlr_electrical_contractor" };
-const LICENSE_TYPE: Record<Trade, string> = { hvac: "A/C Contractor", electrical: "Electrical Contractor" };
+/** Texas licenses plumbers through another board, and roofers not at all. */
+export type TexasTrade = "hvac" | "electrical";
+export const TDLR_SOURCE: Record<TexasTrade, string> = { hvac: "tx_tdlr_ac_contractor", electrical: "tx_tdlr_electrical_contractor" };
+const LICENSE_TYPE: Record<TexasTrade, string> = { hvac: "A/C Contractor", electrical: "Electrical Contractor" };
 export const FRANCHISE_SOURCE = "tx_comptroller_franchise";
 
 /**
@@ -127,7 +129,7 @@ export async function soqlPages<T extends object>(portal: string, dataset: strin
   }
 }
 
-export const fetchTexas = (trade: Trade) => soqlPages<LicenseRow>(PORTAL, TDLR_DATASET, `license_type='${LICENSE_TYPE[trade]}'`, "license_number");
+export const fetchTexas = (trade: TexasTrade) => soqlPages<LicenseRow>(PORTAL, TDLR_DATASET, `license_type='${LICENSE_TYPE[trade]}'`, "license_number");
 
 export function texasRecord(r: LicenseRow): LicenseRecord {
   const text = (s: string | undefined) => s?.replace(/\s+/g, " ").trim() || null;
