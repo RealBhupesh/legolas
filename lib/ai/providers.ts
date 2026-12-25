@@ -1,3 +1,5 @@
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import Anthropic from "@anthropic-ai/sdk";
 import { jsonSchemaOutputFormat } from "@anthropic-ai/sdk/helpers/json-schema";
 import { aiProvider, aiSetupProblem, type AiProvider } from "../config";
@@ -49,6 +51,20 @@ export function askModel(req: ModelRequest, signal: AbortSignal): Promise<ModelA
 const seconds = (v: string | null | undefined) => (v && Number.isFinite(Number(v)) ? Number(v) * 1000 : null);
 const kindOf = (status: number): ErrorKind => (status === 429 ? "rate_limit" : status >= 500 ? "server" : status === 413 ? "too_large" : "other");
 
+/** fetch gives up when no reply starts within 5 minutes, and a model on a slow machine can need longer. */
+function patientPost(url: string, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = (url.startsWith("https:") ? httpsRequest : httpRequest)(url, { method: "POST", headers, signal }, (res) => {
+      const parts: Buffer[] = [];
+      res.on("data", (d: Buffer) => parts.push(d));
+      res.on("error", reject);
+      res.on("end", () => resolve(new Response(Buffer.concat(parts), { status: res.statusCode, headers: res.headers["retry-after"] ? { "retry-after": res.headers["retry-after"] } : {} })));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
 /** Groq, OpenAI and local servers share one wire format, with small differences. */
 async function askChat(provider: Exclude<AiProvider, "anthropic">, req: ModelRequest, signal: AbortSignal): Promise<ModelAnswer> {
   const base = provider === "groq" ? "https://api.groq.com/openai/v1" : provider === "openai" ? process.env.AI_BASE_URL || "https://api.openai.com/v1" : process.env.AI_BASE_URL!;
@@ -68,12 +84,9 @@ async function askChat(provider: Exclude<AiProvider, "anthropic">, req: ModelReq
   let res: Response;
   let raw: string;
   try {
-    res = await fetch(`${base.replace(/\/+$/, "")}/chat/completions`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
-      body: JSON.stringify(body),
-      signal,
-    });
+    const url = `${base.replace(/\/+$/, "")}/chat/completions`;
+    const headers = { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) };
+    res = provider === "local" ? await patientPost(url, headers, JSON.stringify(body), signal) : await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
     raw = await res.text();
   } catch (e) {
     if (signal.aborted) throw e;
