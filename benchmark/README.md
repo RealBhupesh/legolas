@@ -21,6 +21,10 @@ removed. Every excerpt is judged the same as the full page was.
 
 - The answers come from numbers, so the score *with* numbers is close to perfect by design. The honest
   measure of the rule is the score on names and places only.
+- Five near-identical names still pass here, because the score looks at one company at a time. The app also
+  looks up whose phone or license number is on the page. Run once against the full license records
+  (24 December 2026), that rejected all five and lost none of the 110 right ones. It can only do so when the
+  page's real owner is on record, which is always true of these cases and not always of a real search.
 - Guessed addresses favor companies whose site is their name. Search results in real runs are messier.
 - It does not cover the figures and ownership facts the AI model reads from pages. The tests check that every
   quote is on the page, but no labelled set of real companies exists for them yet.
