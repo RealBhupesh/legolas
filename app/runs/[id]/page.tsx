@@ -5,6 +5,7 @@ import { formatRange } from "@/lib/money";
 import { GROUP_ORDER } from "@/lib/score";
 import type { CompanyFact, Criteria, FinancialFact, MissingItem, ResultGroup, ScorePart } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "../../api-client";
+import { headlineFigure } from "@/lib/financial";
 import { FactList, figureText, FinancialList, METRIC_LABEL, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
 import { ago, Empty, ErrorNote, GROUP_SHORT, GroupBadge, PageHeader, SaveButton, ScoreBar, ScoreBreakdown, Skeleton, Tabs } from "../../ui";
@@ -38,13 +39,6 @@ interface RunViewData {
   job: { status: "queued" | "running" | "done" | "failed" | "cancelled"; kind: string; attempts: number; last_error: string | null } | null;
 }
 type Filter = "all" | ResultGroup;
-
-/** The figure shown in the Size column: the one that matters for the thesis metric. */
-function headlineFigure(fin: FinancialFact[], c: Criteria): FinancialFact | null {
-  const rank = (f: FinancialFact) =>
-    (f.metric === c.size_metric ? 0 : 10) + (f.verification_status === "source_states" ? 0 : 5) + (f.source_type === "our_calculation" ? 1 : 0);
-  return [...fin].sort((a, b) => rank(a) - rank(b))[0] ?? null;
-}
 
 export default function RunPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
@@ -195,7 +189,9 @@ export default function RunPage({ params }: { params: Promise<{ id: string }> })
                               <div className="muted text-xs">{text.label}</div>
                             </>
                           ) : (
-                            <span className="muted">Not found</span>
+                            <span className="muted" title={figures.get(r.company_id)?.length ? "The AI model reported a figure that the page doesn't back up. Open the company to see it." : undefined}>
+                              {figures.get(r.company_id)?.length ? "Not confirmed" : "Not found"}
+                            </span>
                           )}
                         </td>
                         <td>{r.score_parts && <ScoreBar parts={r.score_parts} total={r.score ?? 0} />}</td>

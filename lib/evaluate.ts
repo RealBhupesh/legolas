@@ -41,7 +41,9 @@ export function evaluateExtraction(
     };
   });
 
-  const financial: FinancialFact[] = ex.financial_facts.map((f) => {
+  // Smaller models fill in "not stated" as $0, or give an amount with no text behind it. Neither is a figure.
+  const claims = ex.financial_facts.filter((f) => Math.max(f.value_low, f.value_high) > 0 && /\d/.test(f.quote));
+  const financial: FinancialFact[] = claims.map((f) => {
     const pageId = localToPageId.get(f.page_id) ?? f.page_id;
     const page = pages.get(pageId);
     const { sourceType, fromModel } = classifySource(page, company, f.quote, f.source_type_suggestion as SourceType);

@@ -187,7 +187,7 @@ async function processCompany(db: Db, runId: string, criteria: Criteria, p: repo
     const hqState = normalizeStateCode(ex.hq_state) ?? normalizeStateCode(p.candidate.state);
     const aliases = [...new Set([ex.entity_name, ...ex.aliases].filter((a) => a && normalizeName(a) !== normalizeName(p.display_name)))];
     company.aliases = aliases;
-    await repo.updateCompanyProfile(db, p.company_id, { aliases, hq_city: ex.hq_city, hq_state: hqState });
+    await repo.updateCompanyProfile(db, p.company_id, { aliases, hq_city: ex.hq_city.replace(/,.*$/, "").trim(), hq_state: hqState });
     const { facts, financial } = evaluateExtraction(ex, pages, local, company, hqState, () => newId("f_"), new Date());
     await repo.saveFacts(db, runId, facts, financial);
     const passed = facts.filter((f) => f.verification_status === "source_states").length + financial.filter((f) => f.verification_status === "source_states").length;

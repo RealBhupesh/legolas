@@ -122,7 +122,10 @@ export const RUNTIME = {
   get requestDeadlineMs() {
     return num("REQUEST_DEADLINE_MS", aiProvider() === "local" ? 900_000 : 240_000);
   },
-  minTimeToStartCompanyMs: 90_000,
+  /** Room for one full model call, so a batch never starts a company it would have to throw away. */
+  get minTimeToStartCompanyMs() {
+    return Math.min(BOUNDS.companyExtract.timeoutMs + 30_000, this.requestDeadlineMs - 1_000);
+  },
   batchSize: 3,
   get concurrency() {
     return tokensPerMinute() < 30_000 ? 1 : 3;
