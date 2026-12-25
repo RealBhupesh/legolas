@@ -276,7 +276,7 @@ function SignalSection({ s }: { s: SaleSignals }) {
         ))}
       </ul>
       <p className="muted mt-3 text-xs">
-        {s.signals.length > 0 && `${s.score} points; 25 counts as some and 45 as strong. `}Signs from public records that an owner may be open to a sale. They do not mean the company is for sale. Checked against 31 firms that really were sold, they did little better than chance, so treat them as a reason to look closer.
+        {s.signals.length > 0 && `${s.score} points; 25 counts as some and 45 as strong. `}Signs from public records that an owner may be open to a sale. They do not mean the company is for sale. In tests, older firms did change hands somewhat more often, but the total score did little better than chance. Treat it as a reason to look closer.
       </p>
     </Section>
   );
