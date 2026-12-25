@@ -156,7 +156,7 @@ No company reached Confirmed match: none of these small private firms publishes 
 
 A website only counts as a company's own domain if its homepage names the company. In testing, the candidate step guessed couple.com (a dating app) for a Chicago produce wholesaler. That pairing is now rejected and flagged, and the site's text no longer counts as company-reported.
 
-**A small model on an ordinary machine (25 December 2026).** We ran ten real contractors from a list with Qwen2.5 3B on four CPU cores, without web search. All ten finished in 42 minutes at no cost. None of the ten sites states its revenue, and the model still reported 14 revenue or profit figures ("$59 tune up offer" became revenue of $59K–$147K). The checks rejected all 14. A model this small is fine for trying Legolas; use a stronger one for real work.
+**A small model on an ordinary machine (25 December 2026).** We ran ten real contractors from a list with Qwen2.5 3B on four CPU cores, without web search. All ten finished in 42 minutes at no cost. None of the ten sites states its revenue, and the model still reported 13 revenue or profit figures ("$59 tune up offer" became revenue of $59K–$147K). The checks rejected all 13. A model this small is fine for trying Legolas; use a stronger one for real work.
 
 ## The markets
 
