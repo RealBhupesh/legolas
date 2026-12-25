@@ -98,6 +98,7 @@ export function callModel(
 }
 
 async function attemptModel(ctx: CallContext, stage: string, req: ModelRequest, timeoutMs: number): Promise<ModelAnswer> {
+  let slow = false;
   for (let attempt = 0; ; attempt++) {
     const remaining = ctx.deadline - Date.now();
     const timeout = Math.min(timeoutMs, remaining - 500);
@@ -115,7 +116,15 @@ async function attemptModel(ctx: CallContext, stage: string, req: ModelRequest, 
     } catch (e) {
       if (controller.signal.aborted && !(e instanceof ProviderError)) {
         await ctx.usage.record(zeroUsage(ctx, stage, req.model, "timeout"));
-        throw new DeadlineError(`Stopped: ${stage} call timed out`);
+        // Cut short by the batch's deadline: the next batch gives it the full time.
+        if (timeout < timeoutMs || ctx.signal?.aborted) throw new DeadlineError(`Stopped: ${stage} call timed out`);
+        // It had its full time. Try once more if that fits, then give up, or the run would repeat (and pay for) it forever.
+        if (!slow && ctx.deadline - Date.now() > timeoutMs + 1_000) {
+          slow = true;
+          ctx.log?.(`${stage}: no answer in ${Math.round(timeoutMs / 1000)} seconds, trying once more`);
+          continue;
+        }
+        throw new ExtractionError(`The AI model didn't answer within ${Math.round(timeoutMs / 1000)} seconds. AI_TIMEOUT_MS gives it longer.`, "timeout");
       }
       // Honour retry-after on 429 (per-minute token windows can need ~10-60 s).
       const asked = e instanceof ProviderError && e.kind === "rate_limit" ? e.retryAfterMs : null;

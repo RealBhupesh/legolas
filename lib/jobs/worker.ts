@@ -18,7 +18,7 @@ export interface WorkerOptions {
   log?: (line: string) => void;
 }
 
-const LEASE_MS = Math.max(RUNTIME.batchLeaseMs, RUNTIME.requestDeadlineMs + 60_000);
+const LEASE_MS = RUNTIME.batchLeaseMs;
 
 function sleep(ms: number, signal?: AbortSignal) {
   return new Promise<void>((resolve) => {

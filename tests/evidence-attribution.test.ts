@@ -74,3 +74,24 @@ describe("independent attribution of financial evidence", () => {
     expect(evaluate("revenue of $6 million", 6e6).claim.verification_reason).toBe("metric_mismatch");
   });
 });
+
+describe("a fact that comes without a quote", () => {
+  const text = "Acme Heating & Air. Call (937) 555-0100. Boiler Repair. Family-owned since 1980.";
+  const verdict = (field: "phone" | "service" | "ownership", value: string) => {
+    const p = page({ id: "stored-page", text });
+    const extraction: FactsExtraction = {
+      entity_name: ACME.display_name, aliases: [], hq_city: "", hq_state: "", financial_facts: [],
+      facts: [{ page_id: "p1", field, value, quote: "", ownership_type: field === "ownership" ? "independent" : "not_applicable" }],
+    };
+    return evaluateExtraction(extraction, pagesMap(p), new Map([["p1", p.id]]), ACME, "OH", () => "f", today).facts[0].verification_status;
+  };
+  it("counts when the page has the value word for word", () => {
+    expect(verdict("phone", "(937) 555-0100")).toBe("source_states");
+    expect(verdict("service", "Boiler Repair")).toBe("source_states");
+  });
+  it("does not count when the page doesn't, or when it is a judgment about ownership", () => {
+    expect(verdict("phone", "(937) 555-0199")).toBe("unverified");
+    expect(verdict("service", "Boiler repairs and more")).toBe("unverified");
+    expect(verdict("ownership", "Family-owned")).toBe("unverified");
+  });
+});

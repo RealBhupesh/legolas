@@ -115,3 +115,32 @@ describe("model providers", () => {
     expect(c.aiSetupProblem()).toContain("must be");
   });
 });
+
+describe("a model that never answers", () => {
+  const call = async (deadlineMs: number) => {
+    let asked = 0;
+    const slow = createServer(() => void asked++);
+    await new Promise<void>((r) => slow.listen(0, "127.0.0.1", r));
+    vi.stubEnv("AI_PROVIDER", "local");
+    vi.stubEnv("AI_MODEL", "m");
+    vi.stubEnv("AI_BASE_URL", `http://127.0.0.1:${(slow.address() as { port: number }).port}/v1`);
+    const { callModel } = await import("@/lib/ai/client");
+    const ctx: CallContext = { runId: null, deadline: Date.now() + deadlineMs, usage: { spent: async () => ({ runSpendUsd: 0, runSearches: 0, daySpendUsd: 0, daySearches: 0 }), record: async () => {} } };
+    const req = { model: "m", system: "s", user: "u", schema: {}, schemaName: "x", maxTokens: 10, reasoning: "low" as const };
+    const error = await callModel(ctx, "test", req, { timeoutMs: 1_000, budget: { model: "m", inputTokens: 2, maxTokens: 10, searchMaxUses: 0 } }).catch((e: Error) => e);
+    slow.closeAllConnections();
+    slow.close();
+    return { asked, error: error as Error };
+  };
+  it("is asked twice at most, then fails for good, so a run can't repeat it forever", async () => {
+    const r = await call(10_000);
+    expect(r.asked).toBe(2);
+    expect(r.error.constructor.name).toBe("ExtractionError");
+    expect(r.error.message).toMatch(/didn't answer within 1 seconds/);
+  });
+  it("can be tried again later when the batch's deadline cut it short", async () => {
+    const r = await call(1_400);
+    expect(r.asked).toBe(1);
+    expect(r.error.constructor.name).toBe("DeadlineError");
+  });
+});

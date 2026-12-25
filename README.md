@@ -84,7 +84,7 @@ Groq is the default because it has a free tier. The checks that matter run in co
 | `groq` | `GROQ_API_KEY`, and `GROQ_TPM_LIMIT` on a paid tier |
 | `openai` | `OPENAI_API_KEY`, `AI_MODEL`. `AI_REASONING=off` for a model that doesn't accept a reasoning effort. `AI_BASE_URL` for another service with the same API |
 | `anthropic` | `ANTHROPIC_API_KEY`, `AI_MODEL`. `AI_REASONING=off` for a model that doesn't accept an effort setting |
-| `local` | `AI_BASE_URL` (Ollama: `http://localhost:11434/v1`), `AI_MODEL`, and `AI_API_KEY` if the server wants one. No company text leaves your machine for the model; web search still uses Tavily |
+| `local` | `AI_BASE_URL` (Ollama: `http://localhost:11434/v1`), `AI_MODEL`, and `AI_API_KEY` if the server wants one. No company text leaves your machine for the model; web search still uses Tavily. Slow machines get up to 10 minutes a call (`AI_TIMEOUT_MS`) |
 
 - `AI_LIGHT_MODEL` is an optional cheaper model for reading the thesis, writing searches and picking candidates.
 - `AI_PRICE=<input>/<output>` (USD per million tokens, and `AI_LIGHT_PRICE` for the light model) makes costs and spend caps exact. Without it, an unknown paid model counts as $10/$50, so the caps stop a run early rather than late. Local models count as free.

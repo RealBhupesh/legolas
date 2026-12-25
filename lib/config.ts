@@ -53,13 +53,36 @@ export function priceFor(model: string) {
   return { input: 10, output: 50, cacheRead: 10 };
 }
 
+/** How long one model call may take. A model on your own machine can need minutes where a hosted one needs seconds. */
+const modelTimeout = (hosted: number) => num("AI_TIMEOUT_MS", aiProvider() === "local" ? 600_000 : hosted);
+
 export const BOUNDS = {
   // max_completion_tokens includes reasoning tokens for gpt-oss, so these are larger than
   // the visible JSON needs.
-  parse: { max_tokens: 3000, timeoutMs: 30_000 },
-  queries: { max_tokens: 2000, timeoutMs: 30_000 },
-  discoveryExtract: { max_tokens: 6000, timeoutMs: 45_000 },
-  companyExtract: { max_tokens: 10_000, timeoutMs: 60_000 },
+  parse: {
+    max_tokens: 3000,
+    get timeoutMs() {
+      return modelTimeout(30_000);
+    },
+  },
+  queries: {
+    max_tokens: 2000,
+    get timeoutMs() {
+      return modelTimeout(30_000);
+    },
+  },
+  discoveryExtract: {
+    max_tokens: 6000,
+    get timeoutMs() {
+      return modelTimeout(45_000);
+    },
+  },
+  companyExtract: {
+    max_tokens: 10_000,
+    get timeoutMs() {
+      return modelTimeout(60_000);
+    },
+  },
   discoverySearches: 4,
   discoveryResultsPerSearch: 8,
   companySearches: 1,
@@ -97,7 +120,7 @@ export function inputCharBudget(promptChars: number): number {
 export const RUNTIME = {
   /** Override with REQUEST_DEADLINE_MS (e.g. to test that a deadline stops cleanly). */
   get requestDeadlineMs() {
-    return num("REQUEST_DEADLINE_MS", 240_000);
+    return num("REQUEST_DEADLINE_MS", aiProvider() === "local" ? 900_000 : 240_000);
   },
   minTimeToStartCompanyMs: 90_000,
   batchSize: 3,
@@ -105,7 +128,9 @@ export const RUNTIME = {
     return tokensPerMinute() < 30_000 ? 1 : 3;
   },
   retryBackoffMs: [2_000, 6_000],
-  batchLeaseMs: 300_000,
+  get batchLeaseMs() {
+    return Math.max(300_000, this.requestDeadlineMs + 60_000);
+  },
 };
 
 function num(name: string, fallback: number): number {
