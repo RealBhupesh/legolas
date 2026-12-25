@@ -17,6 +17,9 @@ const ACTION_LABEL: Record<string, string> = {
   "user.bootstrap_admin": "Created the first admin",
   "user.create": "Added a user",
   "user.update": "Changed a user",
+  "user.password_change": "Changed their password",
+  "user.password_reset": "Reset their password",
+  "user.password_reset_failed": "Couldn't send a reset email",
   "run.create": "Started a run",
   "run.continue": "Queued more work",
   "run.stop": "Stopped a run",
@@ -27,6 +30,8 @@ const ACTION_LABEL: Record<string, string> = {
   "note.delete": "Deleted a note",
   "view.save": "Saved a Market view",
   "view.delete": "Deleted a Market view",
+  "updates.settings": "Changed weekly update settings",
+  "updates.test": "Sent a test update",
   "export.run_csv": "Exported a run",
   "export.shortlist_csv": "Exported the pipeline",
   "export.market_csv": "Exported the Market",
@@ -54,16 +59,19 @@ export default function AdminPage() {
   const { data: log, error: logError } = useApi<{ audit: AuditRow[]; queue: Queue; failed_jobs: FailedJob[] }>("/api/audit");
   const [tab, setTab] = useState<Tab>("users");
   const [notice, setNotice] = useState<{ text: string; bad?: boolean } | null>(null);
+  const [settingFor, setSettingFor] = useState<string | null>(null);
 
   if (status === 403) return <ErrorNote>Only admins can open this page.</ErrorNote>;
   if (error && !people) return <ErrorNote>{error}</ErrorNote>;
   const users = people?.users;
   const queue = log?.queue;
+  const settingUser = users?.find((u) => u.id === settingFor);
 
-  async function patch(u: User, body: Partial<Pick<User, "role" | "disabled">>) {
+  async function patch(u: User, body: Partial<Pick<User, "role" | "disabled">> & { password?: string }, done?: string) {
     setNotice(null);
     try {
       await send("PATCH", `/api/users/${encodeURIComponent(u.id)}`, body);
+      if (done) setNotice({ text: done });
     } catch (e) {
       setNotice({ text: (e as Error).message, bad: true });
     }
@@ -117,51 +125,69 @@ export default function AdminPage() {
         (!users ? (
           <Skeleton />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>User</th>
-                  <th>Role</th>
-                  <th>Last sign-in</th>
-                  <th>
-                    <span className="sr-only">Access</span>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td>
-                      <span className="font-medium">{u.name || u.email}</span> {u.disabled && <span className="badge badge-off ml-1">Access off</span>}
-                      {u.name && <div className="muted text-xs">{u.email}</div>}
-                    </td>
-                    <td>
-                      <select className="input" value={u.role} onChange={(e) => patch(u, { role: e.target.value as User["role"] })} aria-label={`Role for ${u.email}`}>
-                        <option value="member">Member</option>
-                        <option value="admin">Admin</option>
-                      </select>
-                    </td>
-                    <td className="muted whitespace-nowrap">
-                      <When at={u.last_login_at} />
-                    </td>
-                    <td className="text-right">
-                      <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
-                        {u.disabled ? "Turn access back on" : "Turn off access"}
-                      </button>
-                    </td>
+          <>
+            {settingUser && (
+              <SetPassword
+                key={settingUser.id}
+                email={settingUser.email}
+                onCancel={() => setSettingFor(null)}
+                onSet={(password) => {
+                  setSettingFor(null);
+                  void patch(settingUser, { password }, `New password set for ${settingUser.email}. Share it with them directly; their open sessions were signed out.`);
+                }}
+              />
+            )}
+            <div className="relative overflow-x-auto">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Role</th>
+                    <th>Last sign-in</th>
+                    <th>
+                      <span className="sr-only">Access</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td>
+                        <span className="font-medium">{u.name || u.email}</span> {u.disabled && <span className="badge badge-off ml-1">Access off</span>}
+                        {u.name && <div className="muted text-xs">{u.email}</div>}
+                      </td>
+                      <td>
+                        <select className="input" value={u.role} onChange={(e) => patch(u, { role: e.target.value as User["role"] })} aria-label={`Role for ${u.email}`}>
+                          <option value="member">Member</option>
+                          <option value="admin">Admin</option>
+                        </select>
+                      </td>
+                      <td className="muted whitespace-nowrap">
+                        <When at={u.last_login_at} />
+                      </td>
+                      <td>
+                        <div className="flex justify-end gap-2">
+                        <button className="btn" aria-expanded={settingFor === u.id} onClick={() => setSettingFor(settingFor === u.id ? null : u.id)}>
+                          Set password
+                        </button>
+                        <button className="btn" onClick={() => patch(u, { disabled: !u.disabled })}>
+                          {u.disabled ? "Turn access back on" : "Turn off access"}
+                        </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         ))}
 
       {tab === "activity" &&
         (!log ? (
           <Skeleton />
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="table">
               <thead>
                 <tr>
@@ -214,7 +240,7 @@ export default function AdminPage() {
             {log.failed_jobs.length === 0 ? (
               <Empty icon="check" title="No failed jobs" />
             ) : (
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table className="table">
                   <thead>
                     <tr>
@@ -242,6 +268,27 @@ export default function AdminPage() {
           </>
         ))}
     </div>
+  );
+}
+
+function SetPassword({ email, onSet, onCancel }: { email: string; onSet: (password: string) => void; onCancel: () => void }) {
+  return (
+    <form
+      className="panel mb-4 flex flex-wrap items-end gap-2 p-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSet((e.currentTarget.elements.namedItem("new-password") as HTMLInputElement).value);
+      }}
+    >
+      <label className="min-w-56 flex-1 text-[13px] font-medium">
+        New password for {email}
+        <input name="new-password" className="input mt-1 w-full font-normal" type="text" autoComplete="off" autoFocus minLength={12} required placeholder="At least 12 characters" />
+      </label>
+      <button className="btn btn-primary">Set password</button>
+      <button type="button" className="btn" onClick={onCancel}>
+        Cancel
+      </button>
+    </form>
   );
 }
 

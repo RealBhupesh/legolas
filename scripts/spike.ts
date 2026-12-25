@@ -1,18 +1,17 @@
 /**
  * Compatibility spike. Proves that Tavily search, our own page fetch, and strict structured
- * extraction on Groq's gpt-oss models work together with these keys, before anything else
+ * extraction on the configured model work together with these keys, before anything else
  * depends on them.
  *
  *   npm run spike -- https://www.example-company.com "Example Company"
  *
- * Writes spike-output.json. Makes 1-2 Tavily calls and 1-2 Groq calls (a few cents at most).
+ * Writes spike-output.json. Makes 1-2 Tavily calls and 1-2 model calls (a few cents at most).
  */
 import { writeFileSync } from "node:fs";
-import Groq from "groq-sdk";
 import type { UsageRow, UsageStore } from "../lib/ai/client";
 import { extractFacts, gatherCompany, sanitizePageText } from "../lib/ai/stages";
 import { FactsSchema, toStrictJsonSchema } from "../lib/ai/schemas";
-import { LIGHT_MODEL, MODEL } from "../lib/config";
+import { aiSetupProblem, LIGHT_MODEL, MODEL } from "../lib/config";
 import { identityDomain, registrableDomain } from "../lib/domains";
 import { evaluateExtraction } from "../lib/evaluate";
 import type { Page } from "../lib/types";
@@ -53,7 +52,8 @@ function countSchema(schema: unknown): { optional: number; unions: number } {
 }
 
 async function main() {
-  for (const k of ["GROQ_API_KEY", "TAVILY_API_KEY"]) if (!process.env[k]) throw new Error(`${k} is not set (put it in .env.local)`);
+  const problem = aiSetupProblem() ?? (process.env.TAVILY_API_KEY ? null : "TAVILY_API_KEY is not set.");
+  if (problem) throw new Error(`${problem} Values go in .env.local.`);
   const out: Record<string, unknown> = { models: { extract: MODEL, light: LIGHT_MODEL }, company: { url, name }, started_at: new Date().toISOString() };
   const ctx = { runId: "spike", deadline: Date.now() + 240_000, usage, log: (l: string) => console.log(l) };
 
@@ -110,21 +110,6 @@ async function main() {
       out.extraction_error = String(e);
     }
   }
-
-  // Edge case: browser_search cannot be combined with structured outputs (expect 400).
-  try {
-    await new Groq({ maxRetries: 0 }).chat.completions.create({
-      model: LIGHT_MODEL,
-      max_completion_tokens: 200,
-      messages: [{ role: "user", content: "Reply ok." }],
-      tools: [{ type: "browser_search" } as never],
-      response_format: { type: "json_schema", json_schema: { name: "ok", strict: true, schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"], additionalProperties: false } } },
-    });
-    out.edge_browser_search_with_schema = { status: 200, note: "accepted (docs say it should not be)" };
-  } catch (e) {
-    out.edge_browser_search_with_schema = { status: e instanceof Groq.APIError ? e.status : null, note: String(e).slice(0, 300) };
-  }
-  console.log("edge:", out.edge_browser_search_with_schema);
 
   // 5. Usage per call
   out.usage = usageRows;

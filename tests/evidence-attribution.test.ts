@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FactsExtraction } from "@/lib/ai/schemas";
 import { evaluateExtraction } from "@/lib/evaluate";
+import { headlineFigure } from "@/lib/financial";
 import { scoreCompany } from "@/lib/score";
 import { ACME, criteria, page, pagesMap } from "./fixtures/builders";
 
@@ -72,5 +73,54 @@ describe("independent attribution of financial evidence", () => {
 
   it("does not relabel an explicit revenue-only quote as ambiguous EBITDA evidence", () => {
     expect(evaluate("revenue of $6 million", 6e6).claim.verification_reason).toBe("metric_mismatch");
+  });
+});
+
+describe("a fact that comes without a quote", () => {
+  const text = "Acme Heating & Air. Call (937) 555-0100. Boiler Repair. Family-owned since 1980.";
+  const verdict = (field: "phone" | "service" | "ownership", value: string) => {
+    const p = page({ id: "stored-page", text });
+    const extraction: FactsExtraction = {
+      entity_name: ACME.display_name, aliases: [], hq_city: "", hq_state: "", financial_facts: [],
+      facts: [{ page_id: "p1", field, value, quote: "", ownership_type: field === "ownership" ? "independent" : "not_applicable" }],
+    };
+    return evaluateExtraction(extraction, pagesMap(p), new Map([["p1", p.id]]), ACME, "OH", () => "f", today).facts[0].verification_status;
+  };
+  it("counts when the page has the value word for word", () => {
+    expect(verdict("phone", "(937) 555-0100")).toBe("source_states");
+    expect(verdict("service", "Boiler Repair")).toBe("source_states");
+  });
+  it("does not count when the page doesn't, or when it is a judgment about ownership", () => {
+    expect(verdict("phone", "(937) 555-0199")).toBe("unverified");
+    expect(verdict("service", "Boiler repairs and more")).toBe("unverified");
+    expect(verdict("ownership", "Family-owned")).toBe("unverified");
+  });
+});
+
+/** What a small model really returned for contractors whose sites state no revenue. */
+describe("figures a model made up", () => {
+  const read = (quote: string, low: number, high: number) => {
+    const p = page({ id: "stored-page", text: "Acme Heating & Air. $59 tune up offer. Installation: $100 to $200. Since 2019, serving Dayton." });
+    const extraction: FactsExtraction = {
+      entity_name: ACME.display_name, aliases: [], hq_city: "", hq_state: "",
+      facts: [{ page_id: "p1", field: "service", value: "Generator installation", quote: "$100", ownership_type: "not_applicable" }],
+      financial_facts: [{
+        page_id: "p1", entity_name_in_source: ACME.display_name, quote, metric: "revenue", adjusted: false, value_low: low, value_high: high,
+        original_text: "", period_type: "annual", fiscal_year: "", as_of_date: "", source_type_suggestion: "company_reported",
+      }],
+    };
+    return evaluateExtraction(extraction, pagesMap(p), new Map([["p1", p.id]]), ACME, "OH", () => "f", today);
+  };
+  it("drops a zero, and an amount with no text behind it", () => {
+    expect(read("Since 2019, serving Dayton", 0, 0).financial).toEqual([]);
+    expect(read("", 59_000, 147_000).financial).toEqual([]);
+  });
+  it("keeps a rejected price out of the results list", () => {
+    const { financial } = read("$100 to $200", 100_000, 300_000);
+    expect(financial).toMatchObject([{ verification_status: "unverified" }]);
+    expect(headlineFigure(financial, { size_metric: "revenue" })).toBeNull();
+  });
+  it("does not let a bare price back up a service", () => {
+    expect(read("", 0, 0).facts[0]).toMatchObject({ verification_status: "unverified", verification_reason: "value_mismatch" });
   });
 });

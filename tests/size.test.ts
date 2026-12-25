@@ -44,9 +44,9 @@ describe("PPP file reading", () => {
 
 describe("linking loans to companies", () => {
   const cos = [
-    { id: "a", names: ["cool breeze"], county: "HARRIS" },
-    { id: "b", names: ["cool breeze"], county: "BEXAR" },
-    { id: "c", names: ["innerglow mechanical"], county: "TRAVIS" },
+    { id: "a", names: ["cool breeze"], area: "HARRIS" },
+    { id: "b", names: ["cool breeze"], area: "BEXAR" },
+    { id: "c", names: ["innerglow mechanical"], area: "TRAVIS" },
   ];
   it("links by exact name in the same county", () => {
     const { links } = matchLoans(cos, [loan({})]);
@@ -61,11 +61,17 @@ describe("linking loans to companies", () => {
     expect(links.has("3")).toBe(false);
   });
   it("links a person-named company or another county only for loans filed as plumbing/HVAC", () => {
-    const people = [{ id: "p", names: ["hector garcia"], county: "CAMERON", sole: true }];
+    const people = [{ id: "p", names: ["hector garcia"], area: "CAMERON", sole: true }];
     expect(matchLoans(people, [loan({ BorrowerName: "HECTOR GARCIA", ProjectCountyName: "CAMERON", NAICSCode: "238990" })]).links.size).toBe(0);
     expect(matchLoans(people, [loan({ BorrowerName: "HECTOR GARCIA", ProjectCountyName: "CAMERON" })]).links.size).toBe(1);
     const far = loan({ LoanNumber: "4", BorrowerName: "INNERGLOW MECHANICAL LLC", ProjectCountyName: "HARRIS", NAICSCode: "811211" });
     expect(matchLoans(cos, [far]).links.size).toBe(0);
+  });
+  it("keeps states apart, and matches Washington by city and trade", () => {
+    const wa = [{ id: "w", names: ["cool breeze"], area: "TACOMA", state: "WA", trades: ["electrical" as const] }];
+    const filed = (o: object) => matchLoans([...cos, ...wa], [loan({ BorrowerState: "WA", BorrowerCity: "Tacoma", ProjectCountyName: "PIERCE", ...o })]).links.get("1")?.companyId;
+    expect(filed({ NAICSCode: "238210" })).toBe("w");
+    expect(filed({ BorrowerCity: "Yakima", NAICSCode: "238220" })).toBeUndefined();
   });
   it("refuses a name match filed under an unrelated industry", () => {
     const { links, otherIndustry } = matchLoans(cos, [loan({ NAICSCode: "541110" })]);

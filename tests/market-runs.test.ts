@@ -4,7 +4,6 @@ import type { Db } from "@/lib/db";
 import * as repo from "@/lib/db/repo";
 import { SCHEMA_SQL } from "@/lib/db/schema";
 import { describeFilters, marketFiltersFromParams } from "@/lib/market/filters";
-import { TX_HVAC } from "@/lib/market/import";
 import { discoverMore } from "@/lib/pipeline";
 import { criteria } from "./fixtures/builders";
 
@@ -32,7 +31,7 @@ async function seedMarket(db: Db) {
       `INSERT INTO companies (id, display_name, name_norm, primary_domain, website_url, hq_city, hq_state) VALUES ($1,$2,$3,$4,$5,'Houston','TX')`,
       [id, name, name.toLowerCase(), domain, domain ? `https://${domain}` : null],
     );
-    await db.query(`INSERT INTO market_members (market, company_id) VALUES ($1,$2)`, [TX_HVAC, id]);
+    await db.query(`INSERT INTO market_members (market, company_id) VALUES ($1,$2)`, ["tx-hvac", id]);
     await db.query(
       `INSERT INTO size_estimates (company_id, method, confidence, revenue_low, revenue_high, detail) VALUES ($1,'ppp','payroll record',$2,$3,'{}')`,
       [id, low, high],

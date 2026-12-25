@@ -21,7 +21,7 @@ export interface RunRow {
   criteria: Criteria;
   status: RunStatus;
   stop_reason: string | null;
-  cursor: { searched?: string[]; discover_rounds?: number; market?: import("../market/seed").MarketSeed };
+  cursor: { searched?: string[]; discover_rounds?: number; market?: import("../market/seed").MarketSeed; list?: import("../lists").ListSeed };
   stop_requested?: boolean;
   log: Array<{ at: string; line: string }>;
   created_at: string;

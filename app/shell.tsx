@@ -22,7 +22,9 @@ export function RunDot({ run }: { run: Pick<RunListItem, "status" | "working"> }
 const NAV: Array<{ href: string; label: string; icon: IconName; api: string; admin?: boolean }> = [
   { href: "/", label: "New search", icon: "plus", api: "/api/runs" },
   { href: "/market", label: "Market", icon: "market", api: "/api/market?kind=business" },
+  { href: "/lists", label: "Lists", icon: "list", api: "/api/lists" },
   { href: "/shortlist", label: "Pipeline", icon: "pipeline", api: "/api/shortlist" },
+  { href: "/updates", label: "Updates", icon: "bell", api: "/api/updates" },
   { href: "/admin", label: "Admin", icon: "admin", api: "/api/users", admin: true },
 ];
 
@@ -46,14 +48,14 @@ export async function signOut() {
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
-  if (path === "/login") return <>{children}</>;
+  if (path === "/login" || path === "/reset") return <>{children}</>;
   return <SignedInShell path={path}>{children}</SignedInShell>;
 }
 
 function SignedInShell({ path, children }: { path: string; children: React.ReactNode }) {
   const [menu, setMenu] = useState(false);
   const [palette, setPalette] = useState(false);
-  const { data: me } = useApi<{ user: Me }>("/api/me");
+  const { data: me } = useApi<{ user: Me; demo: "open" | "readonly" | null }>("/api/me");
   const { data: runData } = useApi<{ runs: RunListItem[] }>("/api/runs");
   const working = runData?.runs.some((r) => r.working);
   useApi("/api/runs", { pollMs: working ? 8000 : null });
@@ -77,11 +79,11 @@ function SignedInShell({ path, children }: { path: string; children: React.React
   }, []);
 
   return (
-    <div className="lg:pl-60">
+    <div className="lg:pl-60 print:pl-0">
       <a href="#main" className="btn sr-only z-50 focus:not-sr-only focus:fixed focus:left-3 focus:top-3">
         Skip to content
       </a>
-      <div className="rule sticky top-0 z-20 flex items-center gap-2 border-b px-3 py-2 lg:hidden" style={{ background: "var(--side)" }}>
+      <div className="rule sticky top-0 z-20 flex items-center gap-2 border-b px-3 py-2 lg:hidden print:hidden" style={{ background: "var(--side)" }}>
         <button className="icon-btn" aria-label="Open menu" aria-expanded={menu} onClick={() => setMenu(true)}>
           <Icon name="menu" />
         </button>
@@ -93,7 +95,7 @@ function SignedInShell({ path, children }: { path: string; children: React.React
       {menu && <div className="fixed inset-0 z-30 bg-black/40 lg:hidden" onClick={() => setMenu(false)} />}
 
       <aside
-        className={`rule fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r px-2.5 py-3 transition-transform lg:visible lg:translate-x-0 ${menu ? "" : "invisible -translate-x-full"}`}
+        className={`rule fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r px-2.5 py-3 transition-transform print:hidden lg:visible lg:translate-x-0 ${menu ? "" : "invisible -translate-x-full"}`}
         style={{ background: "var(--side)" }}
       >
         <Link href="/" className="mb-3 flex items-center gap-2 px-1.5 py-1 font-semibold tracking-tight hover:no-underline" style={{ color: "var(--ink)" }}>
@@ -144,9 +146,9 @@ function SignedInShell({ path, children }: { path: string; children: React.React
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-semibold" style={{ background: "var(--accent-bg)", color: "var(--accent)" }}>
             {(user?.name || user?.email || " ")[0].toUpperCase()}
           </span>
-          <span className="min-w-0 flex-1 truncate text-[13px]" title={user?.email}>
+          <Link href="/account" className="min-w-0 flex-1 truncate text-[13px]" style={{ color: "var(--ink)" }} title={`${user?.email ?? ""}: your account`}>
             {user?.name || user?.email}
-          </span>
+          </Link>
           <ThemeButton />
           <button className="icon-btn" aria-label="Sign out" title="Sign out" onClick={signOut}>
             <Icon name="out" />
@@ -155,6 +157,12 @@ function SignedInShell({ path, children }: { path: string; children: React.React
       </aside>
 
       <main id="main" className="mx-auto max-w-[1240px] px-4 pb-20 pt-6 sm:px-8 lg:pt-8">
+        {me?.demo && (
+          <p className="mb-6 rounded-lg px-3 py-2 text-[13px]" style={{ background: "var(--accent-bg)" }}>
+            <span className="font-medium">Demo.</span> Every company, person and figure here is made up.{me.demo === "readonly" && " Changes are switched off."}{" "}
+            <a href="https://github.com/RealBhupesh/legolas">Run your own copy</a> to use real data.
+          </p>
+        )}
         {children}
       </main>
       {palette && <CommandPalette onClose={() => setPalette(false)} isAdmin={user?.role === "admin"} />}

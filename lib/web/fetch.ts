@@ -1,12 +1,15 @@
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import { BOUNDS } from "../config";
+import { assertPublicUrl, guardedFetch } from "./guard";
 import { htmlToText, publishedDateOf, titleOf } from "./html";
+import { pdfText } from "./pdf";
+import { canRender, renderHtml } from "./render";
+import { robotsAllow, USER_AGENT } from "./robots";
 
 /**
  * Our own page fetcher. The code, not the model, holds the page text that verification checks.
- * Guards: http(s) only, no private/loopback/link-local addresses (checked on every redirect),
- * timeout, byte cap. Pages that need JavaScript come back thin; that is reported, not hidden.
+ * Guards: public addresses only (see guard.ts), robots.txt on every hop, timeout, byte cap. PDFs are
+ * read in a separate thread. A page that needs JavaScript is opened in a browser when one is set up;
+ * otherwise it comes back thin, and that is reported, not hidden.
  */
 
 export interface FetchedPage {
@@ -19,43 +22,7 @@ export interface FetchedPage {
   source_date: string | null;
   retrieved_at: string;
   error: string | null;
-  via: "direct" | "tavily_extract";
-}
-
-function isPrivateIPv4(ip: string): boolean {
-  const [a, b] = ip.split(".").map(Number);
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    a >= 224
-  );
-}
-
-export function isPrivateAddress(ip: string): boolean {
-  if (isIP(ip) === 4) return isPrivateIPv4(ip);
-  const v = ip.toLowerCase();
-  const mapped = v.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-  if (mapped) return isPrivateIPv4(mapped[1]);
-  return v === "::" || v === "::1" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe8") || v.startsWith("fe9") || v.startsWith("fea") || v.startsWith("feb") || v.startsWith("ff");
-}
-
-export async function assertPublicUrl(raw: string): Promise<URL> {
-  const u = new URL(raw);
-  if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error("only http(s) URLs are fetched");
-  if (u.username || u.password) throw new Error("URLs with credentials are not fetched");
-  const host = u.hostname.replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
-    throw new Error("local hostnames are not fetched");
-  }
-  const addrs = isIP(host) ? [{ address: host }] : await lookup(host, { all: true });
-  if (!addrs.length || addrs.some((a) => isPrivateAddress(a.address))) throw new Error("address is private or unresolvable");
-  return u;
+  via: "direct" | "browser" | "tavily_extract";
 }
 
 async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
@@ -83,7 +50,8 @@ async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> 
   return out;
 }
 
-const UA = "Mozilla/5.0 (compatible; DealDiscoveryResearch/0.1; evidence fetch for acquisition research)";
+/** The site asks not to be read. Callers must not read it another way either. */
+export const ROBOTS_ERROR = "robots_disallow";
 
 export async function fetchPage(rawUrl: string, deadline: number): Promise<FetchedPage> {
   const base: FetchedPage = {
@@ -106,11 +74,11 @@ export async function fetchPage(rawUrl: string, deadline: number): Promise<Fetch
     let url = rawUrl;
     let res: Response | null = null;
     for (let hop = 0; hop < 5; hop++) {
-      const u = await assertPublicUrl(url);
-      res = await fetch(u, {
-        redirect: "manual",
+      const u = assertPublicUrl(url);
+      if (!(await robotsAllow(u))) return { ...base, url, error: ROBOTS_ERROR };
+      res = await guardedFetch(u, {
         signal: controller.signal,
-        headers: { "user-agent": UA, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5" },
+        headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5" },
       });
       if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
         url = new URL(res.headers.get("location")!, u).href;
@@ -127,20 +95,29 @@ export async function fetchPage(rawUrl: string, deadline: number): Promise<Fetch
     }
     const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (ct === "application/pdf" || url.toLowerCase().endsWith(".pdf")) {
-      await res.body?.cancel();
-      return { ...base, url, content_type: "application/pdf" };
+      const bytes = await readCapped(res, BOUNDS.pdfMaxBytes);
+      // A cut-off file can't be read reliably, so an oversized one stays unread.
+      const text = bytes.length < BOUNDS.pdfMaxBytes ? await pdfText(bytes, Math.min(20_000, deadline - Date.now() - 1_000)) : null;
+      return { ...base, url, content_type: "application/pdf", text: text ?? "", retrieved_at: new Date().toISOString() };
     }
     if (ct && !ct.startsWith("text/") && ct !== "application/xhtml+xml") {
       await res.body?.cancel();
       return { ...base, url, content_type: ct };
     }
     const bytes = await readCapped(res, BOUNDS.fetchMaxBytes);
-    const body = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    let body = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     const isHtml = ct.includes("html") || /<html|<body|<div/i.test(body.slice(0, 2000));
-    const text = (isHtml ? htmlToText(body) : body).slice(0, BOUNDS.pageTextChars);
+    let text = (isHtml ? htmlToText(body) : body).slice(0, BOUNDS.pageTextChars);
+    let via: FetchedPage["via"] = "direct";
+    if (isHtml && text.length < BOUNDS.thinChars && canRender()) {
+      const rendered = await renderHtml(url, Math.min(15_000, deadline - Date.now() - 1_000));
+      const seen = rendered ? htmlToText(rendered).slice(0, BOUNDS.pageTextChars) : "";
+      if (seen.length > text.length) [body, text, via] = [rendered!, seen, "browser"];
+    }
     return {
       ...base,
       url,
+      via,
       content_type: isHtml ? "text/html" : "text/plain",
       text,
       html: isHtml ? body : "",

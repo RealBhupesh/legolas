@@ -6,6 +6,7 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
+    if (process.env.DEMO_MODE) await (await import("./lib/demo/seed")).prepareDemo();
     const mode = process.env.WORKER_MODE || (process.env.DATABASE_URL ? "external" : "inline");
     if (mode === "inline") {
       const { startInlineWorker } = await import("./lib/jobs/worker");

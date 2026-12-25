@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UsageRow } from "@/lib/ai/client";
 import { LimitError } from "@/lib/limits";
 import { aboutLinks, htmlToText, publishedDateOf, titleOf } from "@/lib/web/html";
-import { assertPublicUrl, isPrivateAddress } from "@/lib/web/fetch";
+import { assertPublicUrl, isPrivateAddress } from "@/lib/web/guard";
 import { tavilySearch } from "@/lib/web/tavily";
 
 describe("htmlToText", () => {
@@ -39,12 +39,12 @@ describe("fetch guard", () => {
     expect(isPrivateAddress("93.184.216.34")).toBe(false);
   });
 
-  it("refuses non-http schemes, credentials, localhost and private IP URLs", async () => {
-    await expect(assertPublicUrl("file:///etc/passwd")).rejects.toThrow();
-    await expect(assertPublicUrl("http://user:pw@example.com/")).rejects.toThrow();
-    await expect(assertPublicUrl("http://localhost:3000/")).rejects.toThrow();
-    await expect(assertPublicUrl("http://169.254.169.254/latest/meta-data")).rejects.toThrow();
-    await expect(assertPublicUrl("http://[::1]/")).rejects.toThrow();
+  it("refuses non-http schemes, credentials, localhost and private IP URLs", () => {
+    expect(() => assertPublicUrl("file:///etc/passwd")).toThrow();
+    expect(() => assertPublicUrl("http://user:pw@example.com/")).toThrow();
+    expect(() => assertPublicUrl("http://localhost:3000/")).toThrow();
+    expect(() => assertPublicUrl("http://169.254.169.254/latest/meta-data")).toThrow();
+    expect(() => assertPublicUrl("http://[::1]/")).toThrow();
   });
 });
 

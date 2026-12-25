@@ -4,13 +4,17 @@ import { use, useMemo, useState } from "react";
 import type { Stage } from "@/lib/pipeline-stages";
 import type { CompanyFact, FinancialFact, MissingItem, ResultGroup, ScorePart } from "@/lib/types";
 import { invalidate, prefetch, send, useApi } from "../../api-client";
-import { describeEvent, holderName } from "../../events";
+import { describeEvent, holderName } from "@/lib/events";
+import { isMarket, marketDef, TRADES } from "@/lib/market/markets";
 import { FactList, FinancialList, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
+import type { LinkedCompany, SimilarCompany } from "@/lib/db/related";
+import type { OutreachRow } from "@/lib/outreach";
 import type { Me } from "../../shell";
+import { Outreach, OutreachItem } from "./outreach";
 import {
-  ago, Empty, ErrorNote, fmtDate, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
-  type PipelineItem, type TeamMember,
+  ago, dueLabel, Empty, ErrorNote, fmtDate, fmtPhone, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
+  type PipelineChange, type PipelineItem, type SaleSignals, type TeamMember,
 } from "../../ui";
 
 interface CompanyData {
@@ -29,20 +33,24 @@ interface CompanyData {
     formed_on: string | null;
     entity_type: string | null;
     naics: string | null;
-    licenses: string[] | null;
-    classes: string[] | null;
-    holders: string[] | null;
+    phone: string | null;
+    markets: Array<{ market: string; active: boolean; licenses: string[]; classes: string[]; holders: string[]; since: string | null; expires: string | null }>;
     first_seen_at: string;
   };
   size: { method: "ppp" | "model"; confidence: string; revenue_low: number; revenue_high: number; employees: number | null; basis_year: number | null; detail: SizeDetail } | null;
-  shortlist: { stage: Stage; owner_id: string | null; added_at: string } | null;
+  signals: SaleSignals | null;
+  shortlist: { stage: Stage; owner_id: string | null; added_at: string; next_step: string | null; due_on: string | null } | null;
+  contacts: Contact[];
+  lists: Array<{ id: string; name: string; website: string | null }>;
   runs: Array<{ run_id: string; thesis_text: string; created_at: string; status: string; result_group: ResultGroup | null; score: number | null; score_parts: ScorePart[] | null; missing: MissingItem[] | null; group_reason: string | null }>;
   snapshots: Array<PageRef & { run_id: string | null }>;
   events: Array<{ id: string; kind: string; detected_at: string; data: Record<string, unknown> }>;
+  outreach: OutreachRow[];
   notes: Array<{ id: string; body: string; created_at: string; user_id: string; name: string; email: string }>;
   facts: CompanyFact[];
   financial: FinancialFact[];
 }
+type Contact = { id: string; name: string; title: string | null; email: string | null; phone: string | null };
 type SizeDetail = {
   formula: string;
   loan?: { number: string; approved: string; draw: string; borrower: string; address: string; naics: string };
@@ -77,7 +85,8 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
 
   const { company: c, size, shortlist: saved, runs } = data;
   const latest = runs.find((r) => r.status === "done");
-  const place = [c.hq_city, c.hq_state && !c.county ? c.hq_state : null, c.county ? `${titleCase(c.county)} County, TX` : null].filter(Boolean).join(", ");
+  const listed = data.lists.find((l) => l.website)?.website;
+  const place = [c.hq_city, c.county ? `${titleCase(c.county)} County` : null, c.hq_state].filter(Boolean).join(", ");
   const attempt = (p: Promise<unknown>) => (setError(null), p.catch((e: Error) => setError(e.message)));
 
   return (
@@ -92,6 +101,9 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           </span>
         }
       >
+        <button className="btn btn-ghost" onClick={() => window.print()} title="Print, or save as a PDF">
+          Print brief
+        </button>
         {saved ? (
           <>
             <StageSelect label="Pipeline stage" value={saved.stage} onChange={(stage) => attempt(updatePipeline(id, { stage }))} />
@@ -130,15 +142,42 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
             </Section>
           )}
 
+          {data.signals && <SignalSection s={data.signals} />}
+          <Linked id={id} />
+
           <Section title="Details">
             <dl className="grid gap-x-8 text-[13px] sm:grid-cols-2">
               <Detail label="Address" value={(c.address || c.zip) && [c.address && titleCase(c.address), c.hq_city, c.zip].filter(Boolean).join(", ")} />
               <Detail label="Entity" value={c.entity_type && (ENTITY[c.entity_type] ?? c.entity_type)} />
               <Detail label="Formed" value={c.formed_on && fmtDate(c.formed_on)} />
               <Detail label="Industry code" value={c.naics && `NAICS ${c.naics}`} />
-              <Detail label="Licenses" value={c.licenses?.length ? `${c.licenses.join(", ")}${c.classes?.length ? ` (class ${c.classes.join("/")})` : ""}` : null} />
-              <Detail label="License holders" value={c.holders?.map(holderName).join(", ")} />
+              <Detail label="Phone" value={c.phone && <a href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}>{fmtPhone(c.phone)}</a>} />
+              {c.markets.map((m) => (
+                <Detail
+                  key={m.market}
+                  label={c.markets.length > 1 && isMarket(m.market) ? `${TRADES[marketDef(m.market).trade].label} license` : "Licenses"}
+                  value={
+                    m.licenses.length
+                      ? [`${m.licenses.join(", ")}${m.classes.length ? ` (class ${m.classes.join("/")})` : ""}`, m.since && `since ${fmtDate(m.since)}`, !m.active && "no longer current"].filter(Boolean).join(", ")
+                      : null
+                  }
+                />
+              ))}
+              <Detail label="License holders" value={[...new Set(c.markets.flatMap((m) => m.holders))].map(holderName).join(", ")} />
               <Detail label="Website check" value={c.website_basis ?? (c.website_checked_at ? "No matching website found" : null)} />
+              {!c.primary_domain && <Detail label="Listed website" value={listed && <span title="From your list. A run checks that it belongs to this company.">{listed.replace(/^https?:\/\//, "")}, not checked yet</span>} />}
+              <Detail
+                label="Lists"
+                value={
+                  data.lists.length > 0 &&
+                  data.lists.map((l, n) => (
+                    <span key={l.id}>
+                      {n > 0 && ", "}
+                      <Link href={`/lists/${l.id}`}>{l.name}</Link>
+                    </span>
+                  ))
+                }
+              />
               <Detail label="First seen" value={fmtDate(c.first_seen_at)} />
             </dl>
           </Section>
@@ -169,16 +208,33 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           ) : (
             <Section title="Evidence">
               <p className="muted text-[13px]">
-                No run has checked this company yet. <Link href={`/?market=${encodeURIComponent(new URLSearchParams({ q: c.display_name }).toString())}`}>Start a run for it</Link> to read its website and look for figures.
+                No run has checked this company yet.{" "}
+                {c.markets.length > 0 ? (
+                  <>
+                    <Link href={`/?market=${encodeURIComponent(new URLSearchParams({ q: c.display_name, market: c.markets[0].market }).toString())}`}>Start a run for it</Link> to read its website and look for figures.
+                  </>
+                ) : data.lists[0] ? (
+                  <>
+                    <Link href={`/?list=${encodeURIComponent(data.lists[0].id)}`}>Check its list</Link> to read the companies&apos; websites and look for figures.
+                  </>
+                ) : null}
               </p>
             </Section>
           )}
         </div>
 
-        <aside className="lg:sticky lg:top-8">
+        <aside className="lg:sticky lg:top-8 print:hidden">
+          {saved && <NextStepForm key={`${saved.next_step}|${saved.due_on}`} step={saved.next_step} due={saved.due_on} save={(p) => attempt(updatePipeline(id, p))} />}
+          <Contacts companyId={id} contacts={data.contacts} onError={setError} />
+          <Outreach
+            company={c}
+            contacts={data.contacts}
+            outreach={data.outreach}
+            sender={me?.user.name || me?.user.email || ""}
+          />
           <h2 className="mb-3">Notes and history</h2>
           <NoteForm companyId={id} onError={setError} />
-          <Timeline data={data} me={me?.user} onDelete={(noteId) => attempt(send("DELETE", `/api/notes/${noteId}`).then(() => invalidate(url, "/api/shortlist")))} />
+          <Timeline data={data} me={me?.user} onError={setError} onDelete={(noteId) => attempt(send("DELETE", `/api/notes/${noteId}`).then(() => invalidate(url, "/api/shortlist")))} />
         </aside>
       </div>
     </div>
@@ -197,13 +253,77 @@ function Section({ title, aside, children }: { title: string; aside?: React.Reac
   );
 }
 
-function Detail({ label, value }: { label: string; value: string | null | undefined }) {
+function Detail({ label, value }: { label: string; value: React.ReactNode }) {
   if (!value) return null;
   return (
     <div className="grid grid-cols-[104px_1fr] gap-3 py-1.5">
       <dt className="muted">{label}</dt>
       <dd className="break-words">{value}</dd>
     </div>
+  );
+}
+
+function SignalSection({ s }: { s: SaleSignals }) {
+  return (
+    <Section title="Sale signals" aside={<SignalBadge tier={s.tier} caution={s.caution} />}>
+      {s.caution && <p className="mb-3 text-[13px]">{s.caution}.</p>}
+      <ul className="space-y-1.5 text-[13px]">
+        {s.signals.map((x) => (
+          <li key={x.key} className="flex gap-4">
+            <span className="flex-1">{x.text}</span>
+            <span className="muted">+{x.points}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="muted mt-3 text-xs">
+        {s.signals.length > 0 && `${s.score} points; 25 counts as some and 45 as strong. `}Signs from public records that an owner may be open to a sale. They do not mean the company is for sale. In tests, older firms did change hands somewhat more often, but the total score did little better than chance. Treat it as a reason to look closer.
+      </p>
+    </Section>
+  );
+}
+
+/** Firms that may have the same owner, and firms like this one. */
+function Linked({ id }: { id: string }) {
+  const { data } = useApi<{ linked: LinkedCompany[]; similar: SimilarCompany[] }>(`/api/companies/${encodeURIComponent(id)}/related`);
+  if (!data) return null;
+  const link = (c: { id: string; display_name: string }) => (
+    <Link href={`/companies/${c.id}`} className="font-medium" onPointerEnter={() => prefetch(`/api/companies/${encodeURIComponent(c.id)}`)}>
+      {c.display_name}
+    </Link>
+  );
+  return (
+    <>
+      {data.linked.length > 0 && (
+        <Section title="May have the same owner">
+          <ul className="space-y-2 text-[13px]">
+            {data.linked.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-baseline gap-x-4">
+                <span className="min-w-0 flex-1 basis-56">{link(c)}</span>
+                <span className="muted">{c.reasons.map((r) => (r.startsWith("Same ") ? r : `${holderName(r)} on both`)).join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="muted mt-3 text-xs">These share a detail in the public records. Two people can have the same name, so check before relying on it.</p>
+        </Section>
+      )}
+      {data.similar.length > 0 && (
+        <div className="print:hidden">
+          <Section title="Similar companies">
+            <ul className="space-y-2 text-[13px]">
+              {data.similar.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-baseline gap-x-4">
+                  <span className="min-w-0 flex-1 basis-56">{link(c)}</span>
+                  <span className="muted">
+                    {[c.started && `since ${c.started}`, c.revenue_low && c.revenue_high && `est. ${money(c.revenue_low)}–${money(c.revenue_high)}`].filter(Boolean).join(", ")}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="muted mt-3 text-xs">Same trade and area, closest in age, licenses and estimated size.</p>
+          </Section>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -239,6 +359,120 @@ function SizeSection({ size }: { size: NonNullable<CompanyData["size"]> }) {
         </div>
       </details>
     </Section>
+  );
+}
+
+function NextStepForm({ step, due, save }: { step: string | null; due: string | null; save: (p: PipelineChange) => void }) {
+  const [text, setText] = useState(step ?? "");
+  const [day, setDay] = useState(due ?? "");
+  const changed = text.trim() !== (step ?? "") || day !== (due ?? "");
+  const when = due ? dueLabel(due) : null;
+  return (
+    <form
+      className="mb-8"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (changed) save({ next_step: text.trim() || null, due_on: day || null });
+      }}
+    >
+      <h2 className="mb-3 flex items-baseline justify-between gap-3">
+        Next step
+        {when && (
+          <span className="text-xs font-normal" style={{ color: when.late ? "var(--warn)" : "var(--muted)" }}>
+            {when.text}
+          </span>
+        )}
+      </h2>
+      <div className="flex gap-2">
+        <input className="input min-w-0 flex-1" aria-label="Next step" placeholder="Call the owner" maxLength={200} value={text} onChange={(e) => setText(e.target.value)} />
+        <input className="input w-36" type="date" aria-label="Due on" value={day} onChange={(e) => setDay(e.target.value)} />
+      </div>
+      <div className="mt-2 flex gap-2">
+        {changed && <button className="btn btn-primary">Save</button>}
+        {!changed && (step || due) && (
+          <button type="button" className="btn" onClick={() => save({ next_step: null, due_on: null })}>
+            Done
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+/** People the team has found to talk to. Legolas never guesses these. */
+function Contacts({ companyId, contacts, onError }: { companyId: string; contacts: Contact[]; onError: (m: string | null) => void }) {
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const url = `/api/companies/${encodeURIComponent(companyId)}`;
+  async function change(p: Promise<unknown>) {
+    onError(null);
+    setBusy(true);
+    try {
+      await p;
+      setAdding(false);
+      invalidate(url);
+    } catch (e) {
+      onError((e as Error).message);
+    }
+    setBusy(false);
+  }
+  return (
+    <section className="mb-8 text-[13px]">
+      <h2 className="mb-3 flex items-baseline justify-between gap-3">
+        Contacts
+        {!adding && (
+          <button className="text-[13px] font-normal hover:underline" style={{ color: "var(--accent)" }} onClick={() => setAdding(true)}>
+            Add
+          </button>
+        )}
+      </h2>
+      <ul className="space-y-3">
+        {contacts.map((c) => (
+          <li key={c.id} className="flex items-start gap-2">
+            <div className="min-w-0 flex-1 break-words">
+              <span className="font-medium">{c.name}</span>
+              {c.title && <span className="muted"> {c.title}</span>}
+              {c.email && (
+                <div>
+                  <a href={`mailto:${encodeURIComponent(c.email).replace("%40", "@")}`}>{c.email}</a>
+                </div>
+              )}
+              {c.phone && (
+                <div>
+                  <a href={`tel:${c.phone.replace(/[^\d+]/g, "")}`}>{fmtPhone(c.phone)}</a>
+                </div>
+              )}
+            </div>
+            <button className="icon-btn" aria-label={`Delete ${c.name}`} disabled={busy} onClick={() => change(send("DELETE", `/api/contacts/${c.id}`))}>
+              <Icon name="x" size={13} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      {!contacts.length && !adding && <p className="muted">Nobody yet.</p>}
+      {adding && (
+        <form
+          className="mt-3 space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void change(send("POST", `${url}/contacts`, Object.fromEntries(new FormData(e.currentTarget))));
+          }}
+        >
+          <input className="input w-full" name="name" aria-label="Name" placeholder="Name" required maxLength={200} autoFocus />
+          <input className="input w-full" name="title" aria-label="Role" placeholder="Role, such as owner" maxLength={200} />
+          <input className="input w-full" name="email" type="email" aria-label="Email" placeholder="Email" maxLength={200} />
+          <input className="input w-full" name="phone" type="tel" aria-label="Phone" placeholder="Phone" maxLength={200} />
+          <div className="flex gap-2">
+            <button className="btn btn-primary" disabled={busy}>
+              Save contact
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => setAdding(false)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
   );
 }
 
@@ -279,9 +513,16 @@ function NoteForm({ companyId, onError }: { companyId: string; onError: (m: stri
 }
 
 /** Notes, public-record changes and runs in one list, newest first. */
-function Timeline({ data, me, onDelete }: { data: CompanyData; me?: Me; onDelete: (id: string) => void }) {
+function Timeline({ data, me, onError, onDelete }: { data: CompanyData; me?: Me; onError: (m: string) => void; onDelete: (id: string) => void }) {
   const items = [
     ...data.notes.map((n) => ({ key: n.id, at: n.created_at, note: n, title: n.name || n.email, body: n.body as React.ReactNode })),
+    ...data.outreach.map((o) => ({
+      key: o.id,
+      at: o.sent_at,
+      note: null,
+      title: `${o.channel === "email" ? "Email" : "Letter"} to ${o.to_name ?? "the owner"}`,
+      body: <OutreachItem companyId={data.company.id} item={o} onError={onError} />,
+    })),
     ...data.events.map((e) => ({ key: e.id, at: e.detected_at, note: null, title: describeEvent(e.kind, e.data), body: "State license records" as React.ReactNode })),
     ...data.runs.map((r) => ({
       key: r.run_id,

@@ -29,4 +29,6 @@ export const RunInput = z.object({
   criteria: CriteriaSchema,
   /** Market page query string: start from those companies instead of a web search. */
   market: z.string().max(600).optional(),
+  /** An imported list: start from its companies instead of a web search. */
+  list: z.string().max(64).optional(),
 });

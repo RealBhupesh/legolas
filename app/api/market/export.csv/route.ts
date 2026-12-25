@@ -18,11 +18,12 @@ export async function GET(req: NextRequest) {
   await audit(db, s.user.id, "export.market_csv", null, { rows: companies.length, filter: describeFilters(filters) });
   const list = (v: unknown) => ((v as string[] | null) ?? []).join("; ");
   const csv = toCsv(
-    ["company", "county", "city", "zip", "formed_on", "entity_type", "licenses", "license_classes", "license_holders", "website",
-      "est_revenue_low", "est_revenue_high", "estimate_method", "estimate_basis_year", "in_pipeline"],
+    ["company", "phone", "address", "city", "state", "zip", "county", "formed_or_licensed", "entity_type", "licenses", "license_classes", "license_holders", "website",
+      "est_revenue_low", "est_revenue_high", "estimate_method", "estimate_basis_year", "sale_signals", "sale_signal_score", "sale_signal_reasons", "sale_signal_caution", "in_pipeline"],
     companies.map((c) => [
-      c.display_name, c.county, c.hq_city, c.zip, c.formed_on, c.entity_type,
-      list(c.licenses), list(c.classes), list(c.holders), c.website_url, c.revenue_low, c.revenue_high, c.size_method, c.basis_year, c.saved ? "yes" : "no",
+      c.display_name, c.phone, c.address, c.hq_city, c.hq_state, c.zip, c.county, c.formed_on, c.entity_type,
+      list(c.licenses), list(c.classes), list(c.holders), c.website_url, c.revenue_low, c.revenue_high, c.size_method, c.basis_year,
+      c.signal_tier, c.signal_score, ((c.signals as Array<{ text: string }> | null) ?? []).map((s) => s.text).join("; "), c.signal_caution, c.saved ? "yes" : "no",
     ]),
   );
   return new Response(csv, {

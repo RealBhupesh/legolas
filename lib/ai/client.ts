@@ -1,7 +1,6 @@
-import Groq from "groq-sdk";
-import type { ChatCompletion as GroqChatCompletion, ChatCompletionCreateParamsNonStreaming } from "groq-sdk/resources/chat/completions";
 import { RUNTIME } from "../config";
 import { actualCost, checkCall, DeadlineError, LimitError, worstCaseCost, type CallBudget, type SpendSoFar } from "../limits";
+import { askModel, ProviderError, type ModelAnswer, type ModelRequest } from "./providers";
 
 /** Where usage rows go and where spend-so-far comes from. The DB implements it; scripts can stub it. */
 export interface UsageStore {
@@ -80,25 +79,7 @@ export async function withBudget<T>(ctx: CallContext, budget: CallBudget, fn: ()
   }
 }
 
-let client: Groq | null = null;
-function getClient(): Groq {
-  // Retries are handled below so they can respect the request deadline and be logged.
-  if (!client) client = new Groq({ maxRetries: 0 });
-  return client;
-}
-
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function retryable(e: unknown): boolean {
-  if (e instanceof Groq.RateLimitError) return true; // 429
-  if (e instanceof Groq.InternalServerError) return true; // 5xx incl. 503 over capacity
-  if (e instanceof Groq.APIConnectionTimeoutError) return false; // our own timeout
-  if (e instanceof Groq.APIConnectionError) return true;
-  return false;
-}
-
-export type ChatParams = ChatCompletionCreateParamsNonStreaming;
-export type ChatCompletion = GroqChatCompletion;
 
 /**
  * Every model call goes through here:
@@ -110,13 +91,14 @@ export type ChatCompletion = GroqChatCompletion;
 export function callModel(
   ctx: CallContext,
   stage: string,
-  params: ChatParams,
+  req: ModelRequest,
   opts: { timeoutMs: number; budget: CallBudget },
-): Promise<ChatCompletion> {
-  return withBudget(ctx, opts.budget, () => attemptModel(ctx, stage, params, opts.timeoutMs));
+): Promise<ModelAnswer> {
+  return withBudget(ctx, opts.budget, () => attemptModel(ctx, stage, req, opts.timeoutMs));
 }
 
-async function attemptModel(ctx: CallContext, stage: string, params: ChatParams, timeoutMs: number): Promise<ChatCompletion> {
+async function attemptModel(ctx: CallContext, stage: string, req: ModelRequest, timeoutMs: number): Promise<ModelAnswer> {
+  let slow = false;
   for (let attempt = 0; ; attempt++) {
     const remaining = ctx.deadline - Date.now();
     const timeout = Math.min(timeoutMs, remaining - 500);
@@ -126,32 +108,32 @@ async function attemptModel(ctx: CallContext, stage: string, params: ChatParams,
     const onOuterAbort = () => controller.abort();
     ctx.signal?.addEventListener("abort", onOuterAbort);
     try {
-      const res = await getClient().chat.completions.create(params, { signal: controller.signal, timeout });
-      const u = res.usage;
-      const input = u?.prompt_tokens ?? 0;
-      const output = u?.completion_tokens ?? 0;
-      const cost = actualCost(res.model || String(params.model), { input_tokens: input, output_tokens: output }, 0);
-      await ctx.usage.record({
-        ...zeroUsage(ctx, stage, res.model || String(params.model), res.choices[0]?.finish_reason ?? "unknown"),
-        input_tokens: input,
-        output_tokens: output,
-        cost_usd: cost,
-      });
-      ctx.log?.(`${stage}: ${input} in / ${output} out tokens, $${cost.toFixed(4)} (${res.choices[0]?.finish_reason})`);
+      const res = await askModel(req, controller.signal);
+      const cost = actualCost(res.model, { input_tokens: res.inputTokens, output_tokens: res.outputTokens }, 0);
+      await ctx.usage.record({ ...zeroUsage(ctx, stage, res.model, res.finish), input_tokens: res.inputTokens, output_tokens: res.outputTokens, cost_usd: cost });
+      ctx.log?.(`${stage}: ${res.inputTokens} in / ${res.outputTokens} out tokens, $${cost.toFixed(4)} (${res.finish})`);
       return res;
     } catch (e) {
-      if (controller.signal.aborted && !(e instanceof Groq.APIError && e.status)) {
-        await ctx.usage.record(zeroUsage(ctx, stage, String(params.model), "timeout"));
-        throw new DeadlineError(`Stopped: ${stage} call timed out`);
+      if (controller.signal.aborted && !(e instanceof ProviderError)) {
+        await ctx.usage.record(zeroUsage(ctx, stage, req.model, "timeout"));
+        // Cut short by the batch's deadline: the next batch gives it the full time.
+        if (timeout < timeoutMs || ctx.signal?.aborted) throw new DeadlineError(`Stopped: ${stage} call timed out`);
+        // It had its full time. Try once more if that fits, then give up, or the run would repeat (and pay for) it forever.
+        if (!slow && ctx.deadline - Date.now() > timeoutMs + 1_000) {
+          slow = true;
+          ctx.log?.(`${stage}: no answer in ${Math.round(timeoutMs / 1000)} seconds, trying once more`);
+          continue;
+        }
+        throw new ExtractionError(`The AI model didn't answer within ${Math.round(timeoutMs / 1000)} seconds. AI_TIMEOUT_MS gives it longer.`, "timeout");
       }
-      // Honour Groq's retry-after on 429 (per-minute token windows can need ~10-60 s).
-      const retryAfter = e instanceof Groq.RateLimitError ? Number(e.headers?.get("retry-after")) * 1000 : NaN;
+      // Honour retry-after on 429 (per-minute token windows can need ~10-60 s).
+      const asked = e instanceof ProviderError && e.kind === "rate_limit" ? e.retryAfterMs : null;
       const base = RUNTIME.retryBackoffMs[attempt];
-      const backoff = base === undefined ? undefined : Number.isFinite(retryAfter) && retryAfter > base ? Math.min(retryAfter + 250, 65_000) : base;
-      if (retryable(e) && backoff !== undefined && ctx.deadline - Date.now() > backoff + 5_000) {
-        const status = e instanceof Groq.APIError ? e.status : "conn";
+      const backoff = base === undefined ? undefined : asked !== null && asked > base ? Math.min(asked + 250, 65_000) : base;
+      if (e instanceof ProviderError && e.retryable && backoff !== undefined && ctx.deadline - Date.now() > backoff + 5_000) {
+        const status = e.status ?? "conn";
         ctx.log?.(`${stage}: retry ${attempt + 1} after ${status}`);
-        await ctx.usage.record(zeroUsage(ctx, stage, String(params.model), `retry_${status}`));
+        await ctx.usage.record(zeroUsage(ctx, stage, req.model, `retry_${status}`));
         await sleep(backoff);
         continue;
       }

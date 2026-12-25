@@ -24,7 +24,10 @@ export function evaluateExtraction(
     const pageId = localToPageId.get(f.page_id) ?? f.page_id;
     const ownership: OwnershipType | null =
       f.field === "ownership" && f.ownership_type !== "not_applicable" ? f.ownership_type : null;
-    const v = verifyAboutFact({ page_id: pageId, quote: f.quote, field: f.field, value: f.value, ownership_type: ownership }, pages, company);
+    // Smaller models often copy a phone or service into the value and leave the quote out. The value is
+    // then checked as the quote, just as strictly. Ownership is a judgment, so it always needs its own quote.
+    const quote = f.quote.trim() || (f.field === "ownership" ? "" : f.value);
+    const v = verifyAboutFact({ page_id: pageId, quote, field: f.field, value: f.value, ownership_type: ownership }, pages, company);
     return {
       id: newId(),
       company_id: company.id,
@@ -32,13 +35,15 @@ export function evaluateExtraction(
       field: f.field,
       value: f.value,
       ownership_type: ownership,
-      quote: f.quote,
+      quote,
       verification_status: v.status,
       verification_reason: v.reason,
     };
   });
 
-  const financial: FinancialFact[] = ex.financial_facts.map((f) => {
+  // Smaller models fill in "not stated" as $0, or give an amount with no text behind it. Neither is a figure.
+  const claims = ex.financial_facts.filter((f) => Math.max(f.value_low, f.value_high) > 0 && /\d/.test(f.quote));
+  const financial: FinancialFact[] = claims.map((f) => {
     const pageId = localToPageId.get(f.page_id) ?? f.page_id;
     const page = pages.get(pageId);
     const { sourceType, fromModel } = classifySource(page, company, f.quote, f.source_type_suggestion as SourceType);

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useId, useRef, useState } from "react";
 import { STAGE_LABEL, STAGES, type Stage } from "@/lib/pipeline-stages";
+export { titleCase } from "@/lib/events";
 import type { ResultGroup, ScorePart, SourceType, VerificationStatus } from "@/lib/types";
 import { invalidate, patchCache, send } from "./api-client";
 import { Icon, type IconName } from "./icons";
@@ -103,11 +104,25 @@ export function GroupBadge({ group }: { group: ResultGroup }) {
   );
 }
 
+export interface SaleSignals {
+  score: number;
+  tier: "strong" | "some" | null;
+  signals: Array<{ key: string; points: number; text: string }>;
+  caution: string | null;
+}
+/** How many public-record signs suggest an owner may be open to a sale. Hover for the reasons. */
+export function SignalBadge({ tier, caution, reasons }: { tier: SaleSignals["tier"]; caution: string | null; reasons?: string[] }) {
+  if (caution) return <span className="badge badge-warn" title={caution}>Caution</span>;
+  if (!tier) return null;
+  return (
+    <span className={`badge ${tier === "strong" ? "badge-ok" : "badge-off"}`} title={reasons?.join("\n")}>
+      {tier === "strong" ? "Strong" : "Some"}
+    </span>
+  );
+}
+
 export function cap(s: string): string {
   return s ? s[0].toUpperCase() + s.slice(1) : s;
-}
-export function titleCase(s: string): string {
-  return s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 export function money(v: number): string {
   return v >= 1e6 ? `$${(v / 1e6).toFixed(v >= 1e7 ? 0 : 1)}M` : `$${Math.round(v / 1e3)}k`;
@@ -122,7 +137,7 @@ export function PageHeader({ title, sub, back, children }: { title: React.ReactN
           <h1 className="break-words">{title}</h1>
           {sub && <div className="muted mt-1">{sub}</div>}
         </div>
-        {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+        {children && <div className="flex flex-wrap items-center gap-2 print:hidden">{children}</div>}
       </div>
     </header>
   );
@@ -215,7 +230,7 @@ export function Popover({ trigger, className = "btn", on, align = "left", childr
 export async function toggleSaved(companyId: string, saved: boolean) {
   if (saved) await send("DELETE", `/api/shortlist?company_id=${encodeURIComponent(companyId)}`);
   else await send("POST", "/api/shortlist", { company_id: companyId });
-  invalidate("/api/shortlist", "/api/companies/", "/api/runs/", "/api/market");
+  invalidate("/api/shortlist", "/api/companies/", "/api/runs/", "/api/market", "/api/lists/");
 }
 
 export function SaveButton({ companyId, name, saved: actual, onError }: { companyId: string; name: string; saved: boolean; onError?: (m: string) => void }) {
@@ -254,6 +269,9 @@ export interface PipelineItem {
   added_at: string;
   stage: Stage;
   stage_at: string;
+  /** What to do next, and the day it is due (YYYY-MM-DD). */
+  next_step: string | null;
+  due_on: string | null;
   owner_id: string | null;
   owner_name: string | null;
   owner_email: string | null;
@@ -264,6 +282,8 @@ export interface PipelineItem {
   county: string | null;
   revenue_low: number | null;
   revenue_high: number | null;
+  signal_tier: SaleSignals["tier"];
+  signal_caution: string | null;
   notes: number;
   run_id: string | null;
   result_group: ResultGroup | null;
@@ -272,8 +292,17 @@ export interface PipelineItem {
   thesis_text: string | null;
 }
 
-/** Move a company to another stage or owner, showing the change at once. */
-export async function updatePipeline(companyId: string, change: { stage?: Stage; owner_id?: string | null }) {
+export type PipelineChange = Partial<Pick<PipelineItem, "stage" | "owner_id" | "next_step" | "due_on">>;
+
+/** "Overdue", "Due today" or "Due 4 Jan", for a day written YYYY-MM-DD, by the reader's own calendar. */
+export function dueLabel(day: string): { text: string; late: boolean } {
+  const today = new Date().toLocaleDateString("en-CA");
+  const text = new Date(`${day}T00:00:00`).toLocaleDateString("en-GB", { day: "numeric", month: "short", ...(day.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" }) });
+  return day < today ? { text: `Overdue since ${text}`, late: true } : { text: day === today ? "Due today" : `Due ${text}`, late: day === today };
+}
+
+/** Change a company's place in the pipeline, showing the change at once. */
+export async function updatePipeline(companyId: string, change: PipelineChange) {
   patchCache<{ items: PipelineItem[]; team: TeamMember[] }>("/api/shortlist", (d) => {
     const owner = d.team.find((t) => t.id === change.owner_id);
     const names = change.owner_id === undefined ? {} : { owner_name: owner?.name ?? null, owner_email: owner?.email ?? null };
@@ -372,6 +401,12 @@ export function StoredText({ pageId, quote }: { pageId: string; quote: string })
       )}
     </div>
   );
+}
+
+/** (509) 555-0100 for a ten-digit US number; anything else as it was filed. */
+export function fmtPhone(s: string): string {
+  const m = /^1?(\d{3})(\d{3})(\d{4})$/.exec(s.replace(/[\s().+-]/g, ""));
+  return m ? `(${m[1]}) ${m[2]}-${m[3]}` : s;
 }
 
 /** 24 Dec 2026. */

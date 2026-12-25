@@ -1,6 +1,15 @@
 import { CONFLICT_RATIO, STALE_YEARS } from "./config";
 import type { Criteria, FinancialFact, MarginBenchmark } from "./types";
 
+/**
+ * The one figure a results list shows: the thesis metric first, and only if its source states it or we
+ * calculated it from one that does. A list has no room for "the page doesn't say this".
+ */
+export function headlineFigure(facts: FinancialFact[], c: Pick<Criteria, "size_metric">): FinancialFact | null {
+  const rank = (f: FinancialFact) => (f.metric === c.size_metric ? 0 : 10) + (f.source_type === "our_calculation" ? 1 : 0);
+  return facts.filter((f) => f.verification_status === "source_states" || f.source_type === "our_calculation").sort((a, b) => rank(a) - rank(b))[0] ?? null;
+}
+
 /** The reporting year. Publication dates are provenance, not reporting periods. */
 export function factYear(f: Pick<FinancialFact, "fiscal_year" | "as_of_date" | "source_date">): number | null {
   if (f.fiscal_year) return f.fiscal_year;

@@ -44,6 +44,7 @@ export default function CommandPalette({ onClose, isAdmin }: { onClose: () => vo
       { id: "new", group: "Go to", icon: "plus", label: "New search", go: to("/") },
       { id: "market", group: "Go to", icon: "market", label: "Market", go: to("/market") },
       { id: "pipeline", group: "Go to", icon: "pipeline", label: "Pipeline", go: to("/shortlist") },
+      { id: "updates", group: "Go to", icon: "bell", label: "Updates", go: to("/updates") },
       ...(isAdmin ? [{ id: "admin", group: "Go to", icon: "admin" as const, label: "Admin", go: to("/admin") }] : []),
       { id: "light", group: "Actions", icon: "sun", label: "Use the light theme", go: () => setTheme("light") },
       { id: "dark", group: "Actions", icon: "moon", label: "Use the dark theme", go: () => setTheme("dark") },

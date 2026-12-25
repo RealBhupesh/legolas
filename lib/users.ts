@@ -21,6 +21,7 @@ export interface User {
   disabled: boolean;
   created_at: string;
   last_login_at: string | null;
+  session_version: number;
 }
 
 export const MIN_PASSWORD_LENGTH = 12;
@@ -47,7 +48,7 @@ export function validEmail(e: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 200;
 }
 
-const USER_COLS = "id, email, name, role, disabled, created_at, last_login_at";
+const USER_COLS = "id, email, name, role, disabled, created_at, last_login_at, session_version";
 
 export async function countUsers(db: Db): Promise<number> {
   const r = await db.query<{ n: number }>(`SELECT COUNT(*)::int AS n FROM users`);
@@ -87,9 +88,11 @@ export async function updateUser(db: Db, id: string, patch: { role?: Role; disab
     await db.query(`UPDATE users SET role=$2 WHERE id=$1`, [id, patch.role]);
   }
   if (patch.disabled !== undefined) await db.query(`UPDATE users SET disabled=$2 WHERE id=$1`, [id, patch.disabled]);
+  // A new password ends every open session, and any reset link that was sent before it.
   if (patch.password !== undefined) {
     if (patch.password.length < MIN_PASSWORD_LENGTH) throw new UserError(`Passwords need at least ${MIN_PASSWORD_LENGTH} characters.`);
-    await db.query(`UPDATE users SET password_hash=$2 WHERE id=$1`, [id, await hashPassword(patch.password)]);
+    await db.query(`UPDATE users SET password_hash=$2, session_version=session_version+1 WHERE id=$1`, [id, await hashPassword(patch.password)]);
+    await db.query(`DELETE FROM password_resets WHERE user_id=$1`, [id]);
   }
 }
 

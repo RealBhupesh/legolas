@@ -3,7 +3,7 @@
  * stubbed portal and an in-memory database, so it never touches real data. npm run bench:market
  */
 import { performance } from "node:perf_hooks";
-import { importTexasHvac } from "../lib/market/import";
+import { importMarket } from "../lib/market/import";
 import { marketCompanies, marketStats } from "../lib/market/view";
 import { memoryDb } from "../tests/fixtures/db";
 import { portalFetch, registryFor, syntheticLicenses } from "../tests/fixtures/portal";
@@ -22,8 +22,8 @@ async function time(name: string, samples: number, fn: () => Promise<unknown>) {
 const licenses = syntheticLicenses(20_500);
 globalThis.fetch = portalFetch(licenses, licenses.filter((_, i) => i % 3 === 1 && i % 4).map(registryFor));
 const db = await memoryDb();
-await time("import_first_ms", 1, () => importTexasHvac(db));
-await time("import_repeat_ms", 1, () => importTexasHvac(db));
+await time("import_first_ms", 1, () => importMarket(db));
+await time("import_repeat_ms", 1, () => importMarket(db));
 await time("stats_ms", 9, () => marketStats(db));
 await time("list_ms", 9, () => marketCompanies(db, { kind: "business" }));
 await time("list_same_filter_ms", 9, () => marketCompanies(db, { kind: "business", page: 2 }, "bench"));

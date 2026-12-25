@@ -18,8 +18,8 @@ export async function POST(req: NextRequest) {
   const download = body.download === true;
   const db = await getDb();
   const kind = download ? "market.import_ppp" : "market.estimate_sizes";
-  const job = await enqueue(db, kind, {}, { dedupeKey: "market:tx-hvac:sizes", createdBy: s.user.id, maxAttempts: 2 });
+  const job = await enqueue(db, kind, {}, { dedupeKey: "market:sizes", createdBy: s.user.id, maxAttempts: 2 });
   if (!job) return json({ error: "Size work is already queued or running." }, 409);
-  await audit(db, s.user.id, `${kind}_queued`, { type: "market", id: "tx-hvac" });
+  await audit(db, s.user.id, `${kind}_queued`, { type: "market", id: "all" });
   return json({ jobId: job.id }, 202);
 }

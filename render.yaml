@@ -1,0 +1,30 @@
+# One-click deploy on Render: the app with its worker inside, and a Postgres database.
+# Free plans are for trying it out: the app sleeps after 15 quiet minutes (so no Monday refresh), and
+# Render deletes a free database 30 days after it is made. Pick paid plans before relying on it.
+services:
+  - type: web
+    name: legolas
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeployTrigger: "off"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: legolas-db
+          property: connectionString
+      - key: WORKER_MODE
+        value: inline
+      - key: SESSION_SECRET
+        generateValue: true
+      # 12 or more characters. Sign in with your email and this once to create the first admin.
+      - key: APP_PASSWORD
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+databases:
+  - name: legolas-db
+    plan: free
+    ipAllowList: []

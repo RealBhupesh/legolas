@@ -81,7 +81,20 @@ export function textNamesCompany(normalizedText: string, names: string[]): boole
   for (const n of names) {
     const core = normalizeName(n);
     if (core.length < 3) continue;
-    if (hay.includes(` ${core} `)) return true;
+    if (hay.includes(` ${core} `) || spelledOut(hay, core)) return true;
+  }
+  return false;
+}
+
+/** The same letters split differently: "E.S.H. Electric" for "ESH Electric", "Gold Sun" for "Goldsun". */
+function spelledOut(hay: string, core: string): boolean {
+  const target = core.replace(/ /g, "");
+  if (target.length < 6) return false;
+  const words = hay.trim().split(" ");
+  for (let i = 0; i < words.length; i++) {
+    let joined = "";
+    for (let j = i; j < words.length && joined.length < target.length && target.startsWith(joined); j++) joined += words[j];
+    if (joined === target) return true;
   }
   return false;
 }
@@ -150,4 +163,35 @@ export function siteNamesCompany(pageText: string, name: string): boolean {
   const significant = core.filter((t) => !NAME_GENERIC.has(t) && t.length >= 2).slice(0, 2);
   const needed = significant.length ? significant : core.slice(0, 2);
   return needed.length > 0 && needed.every((t) => words.has(t));
+}
+
+const TELLING = /[$€£]\s?\d|\b(revenue|ebitda|sales|turnover|profit|earnings|margin|acquir\w*|acquisition|merger|owned|owner|founded|founder|family[- ]owned|private equity|portfolio|subsidiary|headquarter\w*)\b/i;
+
+/**
+ * What the model reads of a page too long for its budget: the opening, then the lines around money
+ * and ownership words wherever they are. Gaps are marked, and quotes are checked against the whole page.
+ */
+export function excerpt(text: string, budget: number): string {
+  if (text.length <= budget) return text;
+  const opening = Math.floor(budget * 0.5);
+  const lines = text.slice(opening).split("\n");
+  const keep = new Set<number>();
+  let used = opening;
+  for (let i = 0; i < lines.length; i++) {
+    if (!TELLING.test(lines[i])) continue;
+    for (const j of [i - 1, i, i + 1]) {
+      const cost = (lines[j]?.length ?? 0) + 8;
+      if (j < 0 || j >= lines.length || keep.has(j) || used + cost > budget) continue;
+      keep.add(j);
+      used += cost;
+    }
+  }
+  if (!keep.size) return text.slice(0, budget);
+  let out = text.slice(0, opening);
+  let last = -1;
+  for (const i of [...keep].sort((a, b) => a - b)) {
+    out += `${i === last + 1 ? (i ? "\n" : "") : "\n[...]\n"}${lines[i]}`;
+    last = i;
+  }
+  return out;
 }

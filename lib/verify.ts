@@ -169,7 +169,7 @@ function baseChecks(
 
 export function isSupportedContentType(ct: string): boolean {
   const c = ct.toLowerCase();
-  return c.startsWith("text/html") || c.startsWith("text/plain") || c === "text";
+  return c.startsWith("text/html") || c.startsWith("text/plain") || c === "text" || c === "application/pdf";
 }
 
 export interface FinancialClaim extends BaseFactInput {
@@ -292,5 +292,6 @@ export function aboutValueSupported(field: FactField, value: string, ownership: 
     if (!ownership || ownership === "unknown") return true;
     return OWNERSHIP_WORDS[ownership]?.test(q) ?? false;
   }
-  return true; // description and service: scoring reads only the quote
+  // Scoring reads only the quote of a description or service, but a bare price or number names neither.
+  return /[a-z]{2}/.test(q);
 }

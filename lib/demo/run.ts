@@ -1,19 +1,16 @@
-/**
- * Seed one clearly labeled DEMO run from fixture pages, with no API calls, so the UI can be
- * checked before an API key is approved. The facts go through the real evaluate, verify,
- * dedupe and score code; only the "model extraction" is hand-written.
- *
- *   npm run seed-demo
- */
-import type { FactsExtraction } from "../lib/ai/schemas";
-import { getDb, newId } from "../lib/db";
-import * as repo from "../lib/db/repo";
-import { registrableDomain } from "../lib/domains";
-import { evaluateExtraction } from "../lib/evaluate";
-import { rescoreRun } from "../lib/pipeline";
-import { normalizeName } from "../lib/text";
-import type { Criteria, Page } from "../lib/types";
+import type { FactsExtraction } from "../ai/schemas";
+import { newId, type Db } from "../db";
+import * as repo from "../db/repo";
+import { registrableDomain } from "../domains";
+import { evaluateExtraction } from "../evaluate";
+import { rescoreRun } from "../pipeline";
+import { normalizeName } from "../text";
+import type { Criteria, Page } from "../types";
 
+/**
+ * One finished run over made-up companies and pages. The facts go through the real evaluate,
+ * verify, dedupe and score code; only the "model extraction" is written by hand.
+ */
 const criteria: Criteria = {
   industry_key: "hvac",
   industry_keywords: ["hvac", "heating", "air conditioning"],
@@ -56,7 +53,7 @@ const fin = (p: Partial<FactsExtraction["financial_facts"][number]>): FactsExtra
 
 const FIXTURES: Fixture[] = [
   {
-    name: "Northfield Comfort Systems (demo)",
+    name: "Northfield Comfort Systems",
     url: "https://northfield-comfort.invalid",
     state: "OH",
     pages: [
@@ -87,7 +84,7 @@ const FIXTURES: Fixture[] = [
     }),
   },
   {
-    name: "Ridgeline Mechanical (demo)",
+    name: "Ridgeline Mechanical",
     url: "https://ridgeline-mech.invalid",
     state: "TX",
     pages: [
@@ -116,7 +113,7 @@ const FIXTURES: Fixture[] = [
     }),
   },
   {
-    name: "Bluewater Air (demo)",
+    name: "Bluewater Air",
     url: "https://bluewater-air.invalid",
     state: "FL",
     pages: [
@@ -140,7 +137,7 @@ const FIXTURES: Fixture[] = [
     }),
   },
   {
-    name: "Granite State Heating (demo)",
+    name: "Granite State Heating",
     url: "https://granitestate-heat.invalid",
     state: "NH",
     pages: [
@@ -164,7 +161,7 @@ const FIXTURES: Fixture[] = [
     }),
   },
   {
-    name: "Summit Climate Group (demo)",
+    name: "Summit Climate Group",
     url: "https://summitclimate.invalid",
     state: "CO",
     pages: [
@@ -188,9 +185,8 @@ const FIXTURES: Fixture[] = [
   },
 ];
 
-async function main() {
-  const db = await getDb();
-  const runId = await repo.createRun(db, "demo", "DEMO DATA (fixture pages, not from the web): US HVAC businesses, $2M to $10M EBITDA", criteria);
+export async function seedRun(db: Db, userId: string): Promise<string> {
+  const runId = await repo.createRun(db, userId, "US HVAC businesses, $2M to $10M EBITDA", criteria);
   let position = 0;
   for (const fx of FIXTURES) {
     const domain = registrableDomain(fx.url);
@@ -203,7 +199,7 @@ async function main() {
       hq_state: fx.state,
     });
     await repo.addRunCompany(db, runId, companyId, position++, {
-      name: fx.name, website_url: fx.url, city: fx.extraction.hq_city, state: fx.state, reason: "demo fixture", lead_url: "", confirmed: true,
+      name: fx.name, website_url: fx.url, city: fx.extraction.hq_city, state: fx.state, reason: "Made-up example company", lead_url: "", confirmed: true,
     });
     const pages = new Map<string, Page>();
     const local = new Map<string, string>();
@@ -228,16 +224,8 @@ async function main() {
     await repo.saveFacts(db, runId, facts, financial);
     await repo.setRunCompanyStatus(db, runId, companyId, "done", null);
   }
-  await repo.appendLog(db, runId, ["demo run seeded from fixture pages; no web searches or API calls were made"]);
+  await repo.appendLog(db, runId, ["demo run: made-up companies and pages; no web searches or model calls were made"]);
   await rescoreRun(db, runId, criteria);
   await repo.setRunStatus(db, runId, "complete", null);
-  const view = await repo.runView(db, runId);
-  for (const c of view!.companies as Array<Record<string, unknown>>) console.log(`${c.result_group}\t${c.score}\t${c.display_name}`);
-  console.log(`demo run: /runs/${runId}`);
-  process.exit(0);
+  return runId;
 }
-
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});

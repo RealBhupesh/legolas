@@ -2,10 +2,11 @@ import { BOUNDS, inputCharBudget, LIGHT_MODEL, MODEL } from "../config";
 import { identityDomain, isNonIdentityUrl, registrableDomain } from "../domains";
 import { normalizeStateCode, statesForRegion, US_STATES } from "../geo";
 import { mapPool } from "../pool";
-import { normalizeForMatch, siteNamesCompany, textNamesCompany } from "../text";
+import { excerpt, normalizeForMatch, siteNamesCompany, textNamesCompany } from "../text";
 import type { Criteria } from "../types";
 import { aboutLinks } from "../web/html";
-import { fetchPage, type FetchedPage } from "../web/fetch";
+import { fetchPage, ROBOTS_ERROR, type FetchedPage } from "../web/fetch";
+import { robotsAllow } from "../web/robots";
 import { tavilyExtract, tavilySearch, type CapturedSearch } from "../web/tavily";
 import { extractJson } from "./calls";
 import type { CallContext } from "./client";
@@ -175,14 +176,14 @@ export interface GatherResult {
   pages: FetchedPage[];
 }
 
-const THIN_CHARS = 300;
+const THIN_CHARS = BOUNDS.thinChars;
 
 /** Fetch directly; if blocked or thin, fall back to Tavily extract for the same URL. */
 async function fetchWithFallback(ctx: CallContext, url: string): Promise<FetchedPage> {
   const direct = await fetchPage(url, ctx.deadline);
   const unreadable = direct.content_type === "application/pdf" || (direct.content_type && !direct.content_type.startsWith("text/"));
   if (!unreadable && !direct.error && direct.text.length >= THIN_CHARS) return direct;
-  if (unreadable) return direct; // PDFs stay unsupported in version one
+  if (unreadable || direct.error === ROBOTS_ERROR) return direct;
   const [ex] = await tavilyExtract(ctx, "company:extract_page", [url]);
   if (ex?.text && ex.text.length > direct.text.length) {
     return { ...direct, url, text: ex.text, content_type: "text/plain", error: null, via: "tavily_extract", retrieved_at: new Date().toISOString() };
@@ -217,7 +218,7 @@ export async function gatherCompany(
     fetched.add(key);
     const p = await fetchWithFallback(ctx, url);
     pages.push(p);
-    ctx.log?.(`fetched: ${p.url} ${p.error ? `(error ${p.error})` : `(${p.content_type}, ${p.text.length} chars${p.via === "tavily_extract" ? ", via Tavily extract" : ""})`}`);
+    ctx.log?.(`fetched: ${p.url} ${p.error ? `(error ${p.error})` : `(${p.content_type}, ${p.text.length} chars${{ direct: "", browser: ", after running its scripts", tavily_extract: ", via Tavily extract" }[p.via]})`}`);
     return p;
   };
 
@@ -245,7 +246,8 @@ export async function gatherCompany(
       // The homepage came through Tavily extract (no HTML, so no links). Try the usual
       // about-page paths; failed extractions are not billed.
       const origin = new URL(home.url).origin;
-      const guesses = ["/about-us", "/about", "/company", "/who-we-are"].map((p) => origin + p).filter((u) => !fetched.has(u.toLowerCase()));
+      const guesses: string[] = [];
+      for (const u of ["/about-us", "/about", "/company", "/who-we-are"].map((p) => origin + p)) if (!fetched.has(u.toLowerCase()) && (await robotsAllow(u))) guesses.push(u);
       const hit = (await tavilyExtract(ctx, "company:extract_page", guesses)).find((r) => r.text && r.text.length >= THIN_CHARS);
       if (hit?.text) {
         fetched.add(hit.url.toLowerCase());
@@ -286,13 +288,13 @@ export async function extractFacts(
   company: { name: string; website_url: string },
   pages: Array<{ localId: string; url: string; text: string; supported: boolean }>,
 ): Promise<FactsExtraction> {
-  // Split the per-call text budget (sized to the Groq TPM limit) across the readable pages.
+  // Split the per-call text budget (sized to the key's tokens-per-minute limit) across the readable pages.
   const readable = pages.filter((p) => p.supported).length || 1;
   const perPage = Math.min(BOUNDS.extractPageChars, Math.floor(inputCharBudget(EXTRACT_SYSTEM.length + 800) / readable));
   const body = pages
     .map((p) =>
       p.supported
-        ? `<untrusted_page id="${p.localId}" url="${escapeAttr(p.url)}">\n${p.text.slice(0, perPage)}\n</untrusted_page>`
+        ? `<untrusted_page id="${p.localId}" url="${escapeAttr(p.url)}">\n${excerpt(p.text, perPage)}\n</untrusted_page>`
         : `<untrusted_page id="${p.localId}" url="${escapeAttr(p.url)}" format="unsupported">(text not available)</untrusted_page>`,
     )
     .join("\n\n");

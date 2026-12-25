@@ -31,14 +31,14 @@ export async function seedFromMarket(db: Db, runId: string, seed: MarketSeed, ca
     const list = await marketCompanies(db, { ...seed.filters, page });
     total = list.total;
     if (!list.companies.length) break;
-    for (const c of list.companies as Array<{ id: string; display_name: string; website_url: string | null; primary_domain: string | null; hq_city: string | null }>) {
+    for (const c of list.companies as Array<{ id: string; display_name: string; website_url: string | null; primary_domain: string | null; hq_city: string | null; hq_state: string | null }>) {
       if (count >= cap) break;
       if (inRun.has(c.id)) continue;
       await repo.addRunCompany(db, runId, c.id, count, {
         name: c.display_name,
         website_url: c.primary_domain ? (c.website_url ?? "") : "",
         city: c.hq_city ?? "",
-        state: "TX",
+        state: c.hq_state ?? "",
         reason: `From the Market list: ${seed.summary}`,
         lead_url: "",
         confirmed: !!c.primary_domain,

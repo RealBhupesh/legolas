@@ -83,10 +83,10 @@ describe("session cookies", () => {
   it("carry the user id and reject tampering", async () => {
     process.env.SESSION_SECRET ??= "x".repeat(40);
     const { createSessionCookie, verifySessionCookie } = await import("@/lib/auth");
-    const { value } = await createSessionCookie("usr_abc123");
-    expect(await verifySessionCookie(value)).toBe("usr_abc123");
-    const [, exp, sig] = value.split(".");
-    expect(await verifySessionCookie(`usr_other.${exp}.${sig}`)).toBeNull();
-    await expect(createSessionCookie("bad.id")).rejects.toThrow();
+    const { value } = await createSessionCookie("usr_abc123", 3);
+    expect(await verifySessionCookie(value)).toEqual({ id: "usr_abc123", version: 3 });
+    const [, version, exp, sig] = value.split(".");
+    expect(await verifySessionCookie(`usr_other.${version}.${exp}.${sig}`)).toBeNull();
+    await expect(createSessionCookie("bad.id", 1)).rejects.toThrow();
   });
 });

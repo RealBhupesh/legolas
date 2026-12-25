@@ -6,15 +6,47 @@ import { ErrorNote } from "../ui";
 
 export default function LoginPage() {
   const [setup, setSetup] = useState(false);
+  const [demo, setDemo] = useState(false);
+  const [canReset, setCanReset] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     fetch("/api/login")
       .then((r) => r.json())
-      .then((d) => setSetup(Boolean(d.setup)))
+      .then((d) => (setSetup(Boolean(d.setup)), setCanReset(Boolean(d.can_reset)), setDemo(Boolean(d.demo))))
       .catch(() => {});
   }, []);
+
+  async function signIn(body: { email: string; password: string } | { demo: true }) {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      // Stays busy while the next page loads.
+      if (r.ok) return void (window.location.href = "/");
+      const d = await r.json().catch(() => ({}));
+      setError(d.error ?? "Sign-in failed.");
+    } catch {
+      setError("Can't reach the server. Check your connection.");
+    }
+    setBusy(false);
+  }
+
+  if (demo)
+    return (
+      <main className="grid min-h-dvh place-items-center px-4 pb-24" style={{ background: "var(--side)" }}>
+        <div className="panel w-full max-w-sm space-y-4 p-7" style={{ borderRadius: 14, boxShadow: "var(--shadow)" }}>
+          <Logo size={32} />
+          <h1 className="text-xl">Try {APP_NAME}</h1>
+          <p className="muted text-[13px]">Look around with sample data. Every company, person and figure in it is made up.</p>
+          {error && <ErrorNote>{error}</ErrorNote>}
+          <button className="btn btn-primary w-full" disabled={busy} onClick={() => signIn({ demo: true })}>
+            {busy ? "Opening…" : "Open the demo"}
+          </button>
+        </div>
+      </main>
+    );
 
   return (
     <main className="grid min-h-dvh place-items-center px-4 pb-24" style={{ background: "var(--side)" }}>
@@ -26,18 +58,7 @@ export default function LoginPage() {
           // Read from the form, not state: a password manager can fill it in before the page is interactive.
           const value = (id: string) => (e.currentTarget.elements.namedItem(id) as HTMLInputElement).value;
           const [email, password] = [value("email"), value("password")];
-          setBusy(true);
-          setError(null);
-          try {
-            const r = await fetch("/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password }) });
-            // Stays busy while the next page loads.
-            if (r.ok) return void (window.location.href = "/");
-            const d = await r.json().catch(() => ({}));
-            setError(d.error ?? "Sign-in failed.");
-          } catch {
-            setError("Can't reach the server. Check your connection.");
-          }
-          setBusy(false);
+          await signIn({ email, password });
         }}
       >
         <Logo size={32} />
@@ -60,6 +81,9 @@ export default function LoginPage() {
         <button className="btn btn-primary w-full" disabled={busy}>
           {busy ? "Signing in…" : setup ? "Create admin and sign in" : "Sign in"}
         </button>
+        {!setup && (
+          <p className="muted text-center text-[13px]">{canReset ? <a href="/reset">Forgot your password?</a> : "Forgot your password? Ask an admin to set a new one."}</p>
+        )}
       </form>
     </main>
   );
