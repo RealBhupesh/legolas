@@ -6,7 +6,7 @@ change makes it worse.
 
 ## Where the answers come from
 
-Nobody judged these by eye. In December 2026 we took a random sample of companies from the four markets, guessed
+Nobody judged these by eye. In December 2026 we took a random sample of companies from the Texas and Washington markets, guessed
 `<name>.com` for each, and read the homepages that answered. A case is kept only when a number settles it:
 
 - **Belongs (110):** the page prints the company's own license or phone number, as the state has it.

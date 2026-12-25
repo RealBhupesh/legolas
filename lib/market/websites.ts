@@ -95,9 +95,11 @@ export function judgeHomepage(
   const weakName = siteNamesCompany(text, company.display_name) && rareWords.some((w) => label.includes(w) && pageWords.has(w));
   if (!fullName && !weakName) return { ok: false, reason: "homepage does not name the company" };
   if (!TRADE_WORDS[def.trade].test(text)) return { ok: false, reason: `homepage is not about ${trade} work` };
-  const places = [def.place.toLowerCase(), ` ${def.state.toLowerCase()} `, company.county?.toLowerCase(), company.hq_city?.toLowerCase()].filter(Boolean) as string[];
+  // "or" is an ordinary word, so Oregon's code counts only as written in an address.
+  const inState = def.state === "OR" && /,\s*OR\b|\bOR,?\s+97\d{3}\b/.test(text);
+  const places = [def.place.toLowerCase(), def.state !== "OR" && ` ${def.state.toLowerCase()} `, company.county?.toLowerCase(), company.hq_city?.toLowerCase()].filter(Boolean) as string[];
   const hay = ` ${norm.replace(/[^a-z0-9 ]+/g, " ")} `;
-  if (!places.some((p) => hay.includes(p.startsWith(" ") ? p : ` ${p} `))) return { ok: false, reason: `homepage does not mention ${def.place} or the company's area` };
+  if (!inState && !places.some((p) => hay.includes(p.startsWith(" ") ? p : ` ${p} `))) return { ok: false, reason: `homepage does not mention ${def.place} or the company's area` };
   return { ok: true, reason: fullName ? `homepage names the company in full, ${trade} work, ${def.place}` : `main name words on the homepage and an uncommon one in the domain, ${trade} work, ${def.place}` };
 }
 

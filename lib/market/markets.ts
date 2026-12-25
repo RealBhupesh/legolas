@@ -3,7 +3,7 @@ export type Trade = "hvac" | "electrical";
 export interface MarketDef {
   title: string;
   short: string;
-  state: "TX" | "WA";
+  state: "TX" | "WA" | "OR";
   place: string;
   trade: Trade;
   /** What tells two firms with the same name apart, and what the location filter lists. */
@@ -53,6 +53,26 @@ export const MARKETS = {
     area: "city",
     records: "Washington electrical contractor licenses",
     limits: "Licenses limited to HVAC, pumps, signs, appliances or doors are left out.",
+  },
+  "or-hvac": {
+    title: "Oregon HVAC contractors",
+    short: "Oregon HVAC",
+    state: "OR",
+    place: "Oregon",
+    trade: "hvac",
+    area: "city",
+    records: "Oregon HVAC and refrigeration maintenance contractor licenses",
+    limits: "Only firms licensed to do electrical maintenance on HVAC equipment are listed. Oregon has no general HVAC license, so the real market is larger.",
+  },
+  "or-electrical": {
+    title: "Oregon electrical contractors",
+    short: "Oregon electrical",
+    state: "OR",
+    place: "Oregon",
+    trade: "electrical",
+    area: "city",
+    records: "Oregon electrical contractor licenses",
+    limits: "Phone, start date and responsible person come from the state's contractor registry, where a firm could be matched by name and zip code.",
   },
 } as const satisfies Record<string, MarketDef>;
 

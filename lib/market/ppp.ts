@@ -77,7 +77,7 @@ function hasOddQuotes(line: string): boolean {
 /** 23822: plumbing, heating and air-conditioning contractors. 23821: electrical contractors. */
 const TRADE_NAICS: Record<Trade, string> = { hvac: "23822", electrical: "23821" };
 const filedAs = (l: PppLoan, trades: readonly Trade[]) => trades.some((t) => (l.NAICSCode ?? "").startsWith(TRADE_NAICS[t]));
-const STATES = ["TX", "WA"];
+const STATES = ["TX", "WA", "OR"];
 /**
  * A name match alone could be a law office that shares a name with an HVAC shop, so a loan links
  * only when it was filed as construction (23), repair (811), building services (5617) or HVAC
@@ -166,7 +166,7 @@ export async function streamPppFile(
 export interface MarketName {
   id: string;
   names: string[]; // normalized: license name and, when matched, the registry name
-  /** County in Texas, city in Washington, as in the market. */
+  /** County in Texas, city elsewhere, as in the market. */
   area: string | null;
   state?: string;
   trades?: readonly Trade[];
@@ -176,7 +176,7 @@ export interface MarketName {
 
 /**
  * Link loans to companies by exact normalized name (legal suffixes ignored), using the same
- * rules as the registry: the loan's county (city in Washington) must match, or the name must be distinctive and
+ * rules as the registry: the loan's county (city outside Texas) must match, or the name must be distinctive and
  * belong to exactly one company statewide. A company may have several loans (first and second
  * draw); each loan links to at most one company. A company named after a person, or a loan in
  * another place, links only when the loan was filed under the company's own trade: a

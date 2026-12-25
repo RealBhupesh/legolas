@@ -25,7 +25,7 @@ The button makes a web server and a Postgres database from `render.yaml`, on fre
 
 - **New search** (`/`): describe what you want to buy, check the criteria that were read from it, then start. **Reuse** on any run starts a new one from the same criteria without paying to read the thesis again.
 - **Run** (`/runs/<id>`): results fill in as each company is checked, beside a live activity log and the cost so far. Click a company for its evidence; `j` and `k` move to the next and previous one, `Esc` closes.
-- **Market** (`/market`): every licensed HVAC or electrical contractor in Texas and Washington, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
+- **Market** (`/market`): licensed HVAC and electrical contractors in Texas, Washington and Oregon, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
 - **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
 - **Lists** (`/lists`): bring in companies you already have, from a CSV file or pasted rows. Each is matched to the public record where the match is certain, and a run can check the whole list.
 - **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner and a next step with its due date. Company pages keep contacts. The pipeline can be exported or [sent to HubSpot](#hubspot).
@@ -166,20 +166,24 @@ The **Market** page lists every company holding a current state license, so a se
 | Texas electrical | TDLR electrical contractor licenses (same file) | 13,972 | phone, address |
 | Washington HVAC | L&I contractors with an HVAC specialty (data.wa.gov `m8qx-ubtq`) | 1,192 | principal, phone, address, first licensed date |
 | Washington electrical | L&I electrical contractor licenses (same file) | 4,731 | principal, phone, address, first licensed date |
+| Oregon HVAC | Building Codes Division, HVAC/R maintenance licenses (data.oregon.gov `vhbr-cuaq`) | 492 | address; phone, start date and responsible person from the Construction Contractors Board (`g77e-6bhs`) where name and zip match one registration |
+| Oregon electrical | Building Codes Division, electrical contractor licenses (same files) | 1,455 | same |
 
-The Washington HVAC list is incomplete: many firms there do HVAC work under a general contractor registration, which doesn't say so.
+The Washington and Oregon HVAC lists are incomplete. In Washington many firms do HVAC work under a general registration, which doesn't say so. Oregon has no general HVAC license, only one for the electrical side of the work.
+
+Connecticut and Delaware also publish license files, but they license people, not firms, so they can't give a list of companies.
 
 How a market is built:
 
 1. **Licenses**: every current license is fetched from the state's portal.
-2. **Companies**: licenses are grouped by normalized business name plus county (city in Washington). A firm licensed in both trades is one company in two markets, with one page, pipeline card and history. Licenses filed under a person's own name are marked as sole proprietors.
+2. **Companies**: licenses are grouped by normalized business name plus county (city in Washington and Oregon). A firm licensed in both trades is one company in two markets, with one page, pipeline card and history. A firm licensed in two states is a separate company in each. Licenses filed under a person's own name are marked as sole proprietors.
 3. **State registry**, Texas only (Comptroller franchise taxpayers, dataset `9cir-efmm`): adds address, city, zip, Secretary of State charter date, entity type and sometimes a NAICS code. A registry record is linked only on an exact normalized name (legal suffixes ignored), in the same county. A different county is accepted only for a distinctive name that no other licensed business shares and only one taxpayer has. One registry record links to one company at most. Anything else stays unlinked. Many small shops are assumed names or sole proprietors that never file franchise tax, so most companies have no registry record.
 4. **Websites** (paid, about $0.008 each): one search per company. The code fetches up to three candidate homepages and accepts one if it prints the company's own license or phone number, or if it names the company, is about the market's trade and points to its state. It rejects a page that prints another contractor's license (Texas) or another listed company's phone number. Each check's reason is stored and shown. Admins run it in batches from the Market page.
 
 Raw records go into `source_records`, append-only: a new row only when a record's content changes. Each re-import is also compared with the one before, and what changed is written to `company_events`: `market.joined`, `market.left`, `license.transferred`, `license.count_changed` and `license.holders_changed`. The first import reports nothing, because there is nothing to compare it with. `company_sources` records which outside record belongs to which company and why.
 
 ```bash
-npm run market -- --import tx-hvac                  # free, under a minute; or tx-electrical, wa-hvac, wa-electrical, all
+npm run market -- --import tx-hvac                  # free, under a minute; or tx-electrical, wa-hvac, wa-electrical, or-hvac, or-electrical, all
 npm run market -- --websites 50 --market tx-hvac    # one paid search per company, under the daily caps
 ```
 
@@ -221,7 +225,7 @@ Create a private app in HubSpot that can read and write companies and contacts, 
 Most of these firms publish no figures, so the Market page estimates size where public records allow, always as a range with its method beside it. An estimate is never a fact: it lives in `size_estimates`, never appears as "source states", and a verified reported figure always wins over it.
 
 - **Own PPP loan** (SBA's public loan-level file, data as of 30 September 2024). A 2020–21 loan was 2.5 × average monthly payroll, so payroll ≈ loan × 12 ÷ 2.5. Revenue = payroll ÷ 25–35%, about the payroll share of revenue for both trades (Census, 2022: $80B of $298B for plumbing and HVAC, $69B of $249B for electrical). Reported jobs × $200k–$300k revenue per employee is the cross-check. When the two methods are within 3× of each other, the range spans both. Beyond 3×, the self-reported job count is set aside and flagged. Loans at the $100k-per-employee or self-employed cap are flagged as floors. It describes 2019–20, not today.
-- **Linking loans**: exact normalized name in the same county (city in Washington), filed under a construction, repair or HVAC-wholesale industry code. A person-named firm or a loan in another county links only when the loan was filed under the firm's own trade (23822x plumbing and HVAC, 23821x electrical) and the name is distinctive. SBA redacts individuals' names, so most one-person shops have no loan on file.
+- **Linking loans**: exact normalized name in the same county (city in Washington and Oregon), filed under a construction, repair or HVAC-wholesale industry code. A person-named firm or a loan in another county links only when the loan was filed under the firm's own trade (23822x plumbing and HVAC, 23821x electrical) and the name is distinctive. SBA redacts individuals' names, so most one-person shops have no loan on file.
 - **Model**, fitted per market, for firms without a loan: log payroll regressed on license count, class A, holders, registry date and age, entity type and website, fitted on four-fifths of the PPP firms and checked on the held-back fifth. It is used only if 70% of held-back estimates land within ±50%. On the first Texas HVAC run it scored 26–29%, no better than guessing the median for everyone (27–29%). These signals do not predict size, so it produces no estimates. Each check is kept in `size_models`.
 
 In the fit score, an estimate in the thesis metric that overlaps the target is its own tier: 6 of 35 size points and **Possible match**, with the reason naming the method and how the run's company was linked (same record, same website, or a distinctive name held by one licensed company). An estimate outside the target earns 0 and leaves the company in Needs checking with that reason. EBITDA theses use an estimate only when `margin_benchmarks` has a sourced row for the industry.
@@ -270,7 +274,7 @@ Companies are permanent records shared by every run, matched on their own websit
 - Currency is USD only when the quote shows "$" on a US page. Other currencies are kept as written and never converted.
 - Entity matching is a heuristic. On the company's own domain it accepts quotes that don't name another business.
 - Dedupe is conservative and runs within a run. There is no manual merge. Companies without a website identity are not matched across runs.
-- Size estimates cover only firms with a linked PPP loan (4,371 companies across the four markets, 9% of Texas HVAC firms), and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
+- Size estimates cover only firms with a linked PPP loan (4,371 companies across the four Texas and Washington markets, 9% of Texas HVAC firms), and describe 2019–20. Without a set of firms whose true revenue is known, the PPP ranges themselves are untested; the median range is about 2.3× wide.
 - Size estimates reach a run only when the run's company is a license holder in a loaded market (same record, same website, or a distinctive name). Runs from a US-wide web search rarely are.
 - License changes are only as good as the grouping: a business that renames itself or changes county shows up as one company lapsing and another taking over its license.
 - Notes, stages, owners and saved views are shared by everyone who can sign in. People can delete only their own notes and views; admins can delete any.

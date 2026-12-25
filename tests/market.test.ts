@@ -4,6 +4,7 @@ import type { Db } from "@/lib/db";
 import { SCHEMA_SQL } from "@/lib/db/schema";
 import { groupLicenses, marketKey, matchFranchise, storeSourceRecords } from "@/lib/market/import";
 import { countyFromCode, displayName, looksLikePersonName, normalizeCounty, texasRecord, TX_COUNTIES, type FranchiseRow, type LicenseRow } from "@/lib/market/texas";
+import { oregonRecord, withRegistrations } from "@/lib/market/oregon";
 import { washingtonRecord } from "@/lib/market/washington";
 import { judgeHomepage } from "@/lib/market/websites";
 
@@ -125,6 +126,25 @@ describe("reading a state's rows", () => {
     expect(
       washingtonRecord({ businessname: "NORTH FORK HEATING LLC", contractorlicensenumber: "NORTHFH1", contractorlicensetypecode: "CC", city: "Spokane", state: "WA", licenseeffectivedate: "1994-02-03T00:00:00.000", licenseexpirationdate: "2027-01-31T00:00:00.000", primaryprincipalname: "Fork, Ann" }),
     ).toMatchObject({ area: "SPOKANE", holder: "FORK, ANN", since: "1994-02-03", expires: "2027-01-31", sole: false });
+  });
+});
+
+describe("Oregon", () => {
+  const lic = { licnbr: "C1", full_name: "CASCADE SPARK LLC", addr1: "1 MAIN ST", city: "Bend", state: "OR", zipcode: "97701", expiration_date: "7/1/2029" };
+  const reg = { license_number: "9", full_name: "CASCADE SPARK, LLC", zip_code: "97701", phone_number: "5415550100", orig_regis_date: "02/16/1998", rmi_name: "PAT LEE SPARK JR" };
+  it("adds the registration with the same name and zip", () => {
+    expect(oregonRecord(withRegistrations([lic], [reg, { ...reg }, { ...reg, license_number: "8", zip_code: "97201" }])[0])).toMatchObject({
+      id: "C1", area: "BEND", holder: "SPARK, PAT LEE", since: "1998-02-16", expires: "2029-07-01", phone: "5415550100", sole: false,
+    });
+  });
+  it("adds nothing when two registrations fit", () => {
+    expect(oregonRecord(withRegistrations([lic], [reg, { ...reg, license_number: "8" }])[0])).toMatchObject({ phone: null, holder: null, since: null });
+  });
+  it("does not take the word \"or\" for the state", () => {
+    const co = { display_name: "Cascade Spark LLC", county: null, hq_city: null };
+    const page = (s: string) => `Cascade Spark LLC, electrician. ${"Call or write to us today. ".repeat(12)} ${s}`;
+    expect(judgeHomepage(page(""), "https://cascadespark.com/", co, "or-electrical").reason).toMatch(/does not mention Oregon/);
+    expect(judgeHomepage(page("1 Main St, Bend, OR 97701"), "https://cascadespark.com/", co, "or-electrical").ok).toBe(true);
   });
 });
 

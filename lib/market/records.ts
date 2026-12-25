@@ -1,3 +1,4 @@
+import type { OregonRow } from "./oregon";
 import type { LicenseRow } from "./texas";
 import type { WashingtonRow } from "./washington";
 
@@ -21,5 +22,5 @@ export interface LicenseRecord {
   zip: string | null;
   phone: string | null;
   entity: string | null;
-  raw: LicenseRow | WashingtonRow;
+  raw: LicenseRow | WashingtonRow | OregonRow;
 }

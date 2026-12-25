@@ -14,6 +14,7 @@ import {
   texasRecord,
   type FranchiseRow,
 } from "./texas";
+import { fetchOregon, OR_DATASET, OR_SOURCE, oregonRecord } from "./oregon";
 import { fetchWashington, WA_DATASET, WA_SOURCE, washingtonRecord } from "./washington";
 
 export interface ImportStats {
@@ -32,6 +33,7 @@ export interface ImportStats {
 
 /** Where a market's licenses come from. */
 function sourceOf(def: MarketDef): { source: string; page: string; fetch: () => Promise<LicenseRecord[]> } {
+  if (def.state === "OR") return { source: OR_SOURCE, page: `https://data.oregon.gov/d/${OR_DATASET}`, fetch: async () => (await fetchOregon(def.trade)).map(oregonRecord) };
   return def.state === "TX"
     ? { source: TDLR_SOURCE[def.trade], page: `https://data.texas.gov/d/${TDLR_DATASET}`, fetch: async () => (await fetchTexas(def.trade)).map(texasRecord) }
     : { source: WA_SOURCE, page: `https://data.wa.gov/d/${WA_DATASET}`, fetch: async () => (await fetchWashington(def.trade)).map(washingtonRecord) };
@@ -104,7 +106,7 @@ export const COMMON_NAME_WORDS = new Set([
   "air", "aire", "heating", "heat", "cooling", "cool", "ac", "hvac", "hvacr", "mechanical", "service", "services", "company", "co",
   "conditioning", "conditioner", "refrigeration", "and", "the", "of", "texas", "tx", "plumbing", "construction", "enterprises",
   "enterprise", "systems", "system", "solutions", "comfort", "home", "homes", "energy", "contractors", "contractor", "group",
-  "electric", "electrical", "washington", "wa", "northwest", "nw", "repair", "repairs", "maintenance", "pro", "pros", "quality", "best", "star", "lone", "american",
+  "electric", "electrical", "washington", "wa", "oregon", "northwest", "nw", "repair", "repairs", "maintenance", "pro", "pros", "quality", "best", "star", "lone", "american",
   "general", "commercial", "residential", "climate", "control", "controls", "total", "first", "all", "one", "us", "usa",
 ]);
 

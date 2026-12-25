@@ -344,7 +344,7 @@ export default function MarketPage() {
   );
 }
 
-/** Texas files firms by county, Washington by city. A firm based in another state shows that state. */
+/** Texas files firms by county, the other states by city. A firm based in another state shows that state. */
 function placeOf(c: { hq_city: string | null; hq_state?: string | null; county: string | null }, def: MarketDef): string {
   if (def.area === "county") return [c.hq_city, c.county ? areaName(def, c.county) : "Out of state"].filter(Boolean).join(", ");
   return [c.hq_city, c.hq_state !== def.state && c.hq_state].filter(Boolean).join(", ");
