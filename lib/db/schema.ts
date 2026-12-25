@@ -403,4 +403,22 @@ ALTER TABLE market_members ADD COLUMN IF NOT EXISTS started_on date;
 UPDATE market_members m SET name = c.display_name, started_on = COALESCE(c.formed_on, m.licensed_since) FROM companies c WHERE c.id = m.company_id AND m.name IS NULL;
 CREATE INDEX IF NOT EXISTS market_members_order ON market_members (market, license_count DESC, started_on, name, company_id) WHERE active;
 CREATE INDEX IF NOT EXISTS market_members_company ON market_members (company_id);
+-- Messages people sent to owners, and what came of them.
+CREATE TABLE IF NOT EXISTS outreach (
+  id text PRIMARY KEY,
+  company_id text NOT NULL REFERENCES companies(id),
+  user_id text NOT NULL REFERENCES users(id),
+  channel text NOT NULL,
+  to_name text,
+  subject text NOT NULL,
+  body text NOT NULL,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  outcome text,
+  outcome_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS outreach_company ON outreach (company_id, sent_at DESC);
+-- For finding companies that share a phone, an address or a license holder.
+CREATE INDEX IF NOT EXISTS companies_phone ON companies (phone) WHERE phone IS NOT NULL;
+CREATE INDEX IF NOT EXISTS companies_address ON companies (zip, address) WHERE address IS NOT NULL;
+CREATE INDEX IF NOT EXISTS market_members_holders ON market_members USING gin (holders jsonb_path_ops);
 `;

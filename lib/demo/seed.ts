@@ -5,6 +5,7 @@ import { createList } from "../lists";
 import { refreshSignals } from "../market/signals";
 import { pppEstimate } from "../market/size";
 import type { PppLoan } from "../market/ppp";
+import { draftMessage } from "../outreach";
 import { normalizeName } from "../text";
 import { hashPassword } from "../users";
 import { setWeekly, storeDigest } from "../weekly";
@@ -123,6 +124,10 @@ export async function seedDemo(db: Db, now = new Date()): Promise<void> {
   }
   await addContact(db, aged[0].id, DEMO_USER, { name: "Robin Example", title: "Owner", email: "robin@example.com", phone: "2545550100" });
   await addNote(db, aged[0].id, DEMO_USER, "Spoke briefly. Open to a conversation in the new year.");
+  await db.query(
+    `INSERT INTO outreach (id, company_id, user_id, channel, to_name, subject, body, sent_at, outcome, outcome_at) VALUES ($1,$2,$3,'email','Robin Example',$4,$5,$6,'replied',$7)`,
+    [newId("o_"), aged[0].id, DEMO_USER, ...Object.values(draftMessage({ company: aged[0].name, city: aged[0].city, formed_on: aged[0].formed, markets: [{ market: "tx-hvac", since: null }], contact: "Robin Example", sender: "Demo" })), at, now.toISOString()],
+  );
   await createList(db, DEMO_USER, "Broker list", [
     ...firms.slice(20, 24).map((f) => ({ name: f.name, city: f.city, state: "TX" })),
     { name: "Thistledown Refrigeration LLC", website: "https://thistledown.example", city: "Hico", state: "TX" },

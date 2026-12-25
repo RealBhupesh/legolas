@@ -4,7 +4,8 @@ import { isMarket, marketDef, type MarketId } from "./markets";
 /**
  * Sale signals: public-record signs that an owner may be open to a sale, most of them signs of a
  * long-tenured owner. Each one is a plain observation with its reason, and none of them says a
- * company is for sale. The weights are our judgment. They have not been checked against real sales.
+ * company is for sale. The weights are our judgment. On 31 firms that
+ * were really sold they did little better than chance (npm run bench:signals).
  */
 export type SignalTier = "strong" | "some";
 export interface Signal {

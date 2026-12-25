@@ -33,3 +33,11 @@ removed. Every excerpt is judged the same as the full page was.
 
 Add an object with the same fields and say in `evidence` what settles it. Don't add a case you can't back with a
 number, a filing or the company's own statement.
+
+## Real sales
+
+`sold.json` holds 32 contractors in Texas, Washington and Oregon whose sale was announced, with the source of each.
+They come from public deal lists and the buyers' announcements, and each was matched by hand to one licensed firm by
+name and place. Deals where two licensed firms could fit, or none did, were left out, as were distributors and
+investments that were not a sale. `npm run bench:signals` compares their sale signals with every other firm on the
+same lists. One of the 32 matches two records in the current data and is skipped.

@@ -105,3 +105,14 @@ mark { background: var(--warn-bg); color: var(--ink); }
 @keyframes pulse { 50% { opacity: .45; } }
 @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* Printing: a company's page is its brief. A letter being written prints alone. */
+.print-letter { display: none; }
+@media print {
+  :root { color-scheme: light !important; }
+  body:has(.print-letter) > :not(.print-letter) { display: none !important; }
+  .print-letter { display: block; white-space: pre-wrap; font: 12pt/1.6 Georgia, serif; color: #000; }
+  .print-letter p { margin-bottom: 1.5rem; }
+  section { break-inside: avoid; }
+  @page { margin: 20mm; }
+}

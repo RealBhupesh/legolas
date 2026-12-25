@@ -28,7 +28,8 @@ The button makes a web server and a Postgres database from `render.yaml`, on fre
 - **Market** (`/market`): licensed HVAC, electrical, plumbing and roofing contractors in Texas, Washington and Oregon, one market at a time, with filters kept in the address so a view can be shared as a link. Save a filter as a named view for the whole team, or export every match to CSV. **Changes** lists what each license refresh found: new firms, lapsed firms, licenses that moved to another company, and new license holders. **Coverage** shows what the data does and doesn't include.
 - **Company** (`/companies/<id>`): one page with the public record, size estimate, score, evidence, team notes and history.
 - **Lists** (`/lists`): bring in companies you already have, from a CSV file or pasted rows. Each is matched to the public record where the match is certain, and a run can check the whole list.
-- **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner and a next step with its due date. Company pages keep contacts. The pipeline can be exported or [sent to HubSpot](#hubspot).
+- **Pipeline** (`/shortlist`): starred companies on a board (New, Researching, Contacted, In talks, Passed) or in a table, each with an owner and a next step with its due date. Company pages keep contacts, draft a first email or letter to the owner from public records, and track replies. Legolas never sends them: you do, from your own mailbox. A company that says no can't be written to again. The pipeline can be exported or [sent to HubSpot](#hubspot).
+- **Company pages** also show firms that share a phone number, address or license holder, the most similar firms nearby, and print as a brief.
 - **Updates** (`/updates`): every Monday, what changed for your pipeline and which next steps are due and which companies newly show strong sale signals. Can also go to Slack and email.
 - **⌘K / Ctrl+K**: jump to any company, run or page, or start a search from what you typed.
 
@@ -215,7 +216,9 @@ Most of these firms never publish revenue, so the Market can also be ranked by s
 
 25 points is "some" and 45 is "strong". A company gets a caution instead when a run found it already has a corporate owner, it took over another firm's license in the last year, its licenses expired over a year ago, or its name is a church's, school's or public body's. On 24 December 2026, 442 of the 19,710 Texas HVAC companies were strong and 1,834 were some.
 
-A signal doesn't mean a company is for sale. The weights are our judgment and have not been tested against real sales. The code never guesses anyone's age.
+A signal doesn't mean a company is for sale. The weights are our judgment. The code never guesses anyone's age.
+
+**How well they work: barely better than chance so far.** On 25 December 2026 we looked up 31 contractors that buyers announced they had bought between 2022 and 2026 and compared them with the other firms on the same lists. 23% had some or strong signals, against 14% of the others, and a sold firm outscored another firm on its list 56% of the time (95% range 46% to 65%, where 50% is chance). Long time in business, the heaviest signal, was less common among the sold firms. Two things limit the test: most of these deals were made by large buyers, and the records are from after the sale, when a new owner may have changed the license. We kept the weights, because 31 firms are too few to set better ones. `npm run bench:signals` repeats the test, and adding known sales to `benchmark/sold.json` makes it stronger.
 
 ### Weekly updates
 

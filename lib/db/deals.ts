@@ -1,6 +1,7 @@
 import type { Stage } from "../pipeline-stages";
 import type { CompanyFact, FinancialFact } from "../types";
 import { newId, type Db } from "./index";
+import { outreachFor } from "./outreach";
 
 /** What the team does with companies after finding them: pipeline, notes, saved views, search. */
 
@@ -55,7 +56,7 @@ export async function listTeam(db: Db) {
 /** One company's permanent record: public data, latest checked evidence, runs, page snapshots, events and notes. */
 export async function companyView(db: Db, id: string) {
   const one = async (sql: string) => (await db.query(sql, [id])).rows;
-  const [company, size, signals, shortlist, runs, snapshots, events, notes, contacts, lists] = await Promise.all([
+  const [company, size, signals, shortlist, runs, snapshots, events, notes, contacts, lists, outreach] = await Promise.all([
     one(`SELECT id, display_name, primary_domain, website_url, website_checked_at, website_match->>'basis' AS website_basis, hq_city, hq_state,
                 county, address, zip, formed_on::text AS formed_on, entity_type, naics, phone, sole_proprietor, first_seen_at, last_seen_at,
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object('market', m.market, 'active', m.active, 'licenses', m.licenses, 'classes', m.classes,
@@ -74,6 +75,7 @@ export async function companyView(db: Db, id: string) {
          WHERE n.company_id=$1 ORDER BY n.created_at DESC`),
     one(`SELECT id, name, title, email, phone FROM contacts WHERE company_id=$1 ORDER BY created_at, id`),
     one(`SELECT l.id, l.name, m.website FROM list_members m JOIN lists l ON l.id = m.list_id WHERE m.company_id=$1 ORDER BY l.created_at DESC LIMIT 5`),
+    outreachFor(db, id),
   ]);
   if (!company[0]) return null;
   // Facts from the newest run that finished checking this company.
@@ -85,7 +87,7 @@ export async function companyView(db: Db, id: string) {
       ])
     : [{ rows: [] }, { rows: [] }];
   return {
-    company: company[0], size: size[0] ?? null, signals: signals[0] ?? null, shortlist: shortlist[0] ?? null, runs, snapshots, events, notes, contacts, lists,
+    company: company[0], size: size[0] ?? null, signals: signals[0] ?? null, shortlist: shortlist[0] ?? null, runs, snapshots, events, notes, contacts, lists, outreach,
     facts: facts.rows, financial: financial.rows.map((r) => r.data),
   };
 }

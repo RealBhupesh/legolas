@@ -137,7 +137,7 @@ export function PageHeader({ title, sub, back, children }: { title: React.ReactN
           <h1 className="break-words">{title}</h1>
           {sub && <div className="muted mt-1">{sub}</div>}
         </div>
-        {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+        {children && <div className="flex flex-wrap items-center gap-2 print:hidden">{children}</div>}
       </div>
     </header>
   );

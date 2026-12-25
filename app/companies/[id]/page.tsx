@@ -8,7 +8,10 @@ import { describeEvent, holderName } from "@/lib/events";
 import { isMarket, marketDef, TRADES } from "@/lib/market/markets";
 import { FactList, FinancialList, PageList, type PageRef } from "../../evidence";
 import { Icon } from "../../icons";
+import type { LinkedCompany, SimilarCompany } from "@/lib/db/related";
+import type { OutreachRow } from "@/lib/outreach";
 import type { Me } from "../../shell";
+import { Outreach, OutreachItem } from "./outreach";
 import {
   ago, dueLabel, Empty, ErrorNote, fmtDate, fmtPhone, GroupBadge, money, OwnerSelect, PageHeader, ScoreBreakdown, SignalBadge, Skeleton, SourceLink, StageSelect, titleCase, toggleSaved, updatePipeline,
   type PipelineChange, type PipelineItem, type SaleSignals, type TeamMember,
@@ -42,6 +45,7 @@ interface CompanyData {
   runs: Array<{ run_id: string; thesis_text: string; created_at: string; status: string; result_group: ResultGroup | null; score: number | null; score_parts: ScorePart[] | null; missing: MissingItem[] | null; group_reason: string | null }>;
   snapshots: Array<PageRef & { run_id: string | null }>;
   events: Array<{ id: string; kind: string; detected_at: string; data: Record<string, unknown> }>;
+  outreach: OutreachRow[];
   notes: Array<{ id: string; body: string; created_at: string; user_id: string; name: string; email: string }>;
   facts: CompanyFact[];
   financial: FinancialFact[];
@@ -97,6 +101,9 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           </span>
         }
       >
+        <button className="btn btn-ghost" onClick={() => window.print()} title="Print, or save as a PDF">
+          Print brief
+        </button>
         {saved ? (
           <>
             <StageSelect label="Pipeline stage" value={saved.stage} onChange={(stage) => attempt(updatePipeline(id, { stage }))} />
@@ -136,6 +143,7 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           )}
 
           {data.signals && <SignalSection s={data.signals} />}
+          <Linked id={id} />
 
           <Section title="Details">
             <dl className="grid gap-x-8 text-[13px] sm:grid-cols-2">
@@ -215,12 +223,18 @@ export default function CompanyPage({ params }: { params: Promise<{ id: string }
           )}
         </div>
 
-        <aside className="lg:sticky lg:top-8">
+        <aside className="lg:sticky lg:top-8 print:hidden">
           {saved && <NextStepForm key={`${saved.next_step}|${saved.due_on}`} step={saved.next_step} due={saved.due_on} save={(p) => attempt(updatePipeline(id, p))} />}
           <Contacts companyId={id} contacts={data.contacts} onError={setError} />
+          <Outreach
+            company={c}
+            contacts={data.contacts}
+            outreach={data.outreach}
+            sender={me?.user.name || me?.user.email || ""}
+          />
           <h2 className="mb-3">Notes and history</h2>
           <NoteForm companyId={id} onError={setError} />
-          <Timeline data={data} me={me?.user} onDelete={(noteId) => attempt(send("DELETE", `/api/notes/${noteId}`).then(() => invalidate(url, "/api/shortlist")))} />
+          <Timeline data={data} me={me?.user} onError={setError} onDelete={(noteId) => attempt(send("DELETE", `/api/notes/${noteId}`).then(() => invalidate(url, "/api/shortlist")))} />
         </aside>
       </div>
     </div>
@@ -262,9 +276,54 @@ function SignalSection({ s }: { s: SaleSignals }) {
         ))}
       </ul>
       <p className="muted mt-3 text-xs">
-        {s.signals.length > 0 && `${s.score} points; 25 counts as some and 45 as strong. `}Signs from public records that an owner may be open to a sale. They do not mean the company is for sale, and the points have not been tested against real sales.
+        {s.signals.length > 0 && `${s.score} points; 25 counts as some and 45 as strong. `}Signs from public records that an owner may be open to a sale. They do not mean the company is for sale. Checked against 31 firms that really were sold, they did little better than chance, so treat them as a reason to look closer.
       </p>
     </Section>
+  );
+}
+
+/** Firms that may have the same owner, and firms like this one. */
+function Linked({ id }: { id: string }) {
+  const { data } = useApi<{ linked: LinkedCompany[]; similar: SimilarCompany[] }>(`/api/companies/${encodeURIComponent(id)}/related`);
+  if (!data) return null;
+  const link = (c: { id: string; display_name: string }) => (
+    <Link href={`/companies/${c.id}`} className="font-medium" onPointerEnter={() => prefetch(`/api/companies/${encodeURIComponent(c.id)}`)}>
+      {c.display_name}
+    </Link>
+  );
+  return (
+    <>
+      {data.linked.length > 0 && (
+        <Section title="May have the same owner">
+          <ul className="space-y-2 text-[13px]">
+            {data.linked.map((c) => (
+              <li key={c.id} className="flex flex-wrap items-baseline gap-x-4">
+                <span className="min-w-0 flex-1 basis-56">{link(c)}</span>
+                <span className="muted">{c.reasons.map((r) => (r.startsWith("Same ") ? r : `${holderName(r)} on both`)).join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="muted mt-3 text-xs">These share a detail in the public records. Two people can have the same name, so check before relying on it.</p>
+        </Section>
+      )}
+      {data.similar.length > 0 && (
+        <div className="print:hidden">
+          <Section title="Similar companies">
+            <ul className="space-y-2 text-[13px]">
+              {data.similar.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-baseline gap-x-4">
+                  <span className="min-w-0 flex-1 basis-56">{link(c)}</span>
+                  <span className="muted">
+                    {[c.started && `since ${c.started}`, c.revenue_low && c.revenue_high && `est. ${money(c.revenue_low)}–${money(c.revenue_high)}`].filter(Boolean).join(", ")}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            <p className="muted mt-3 text-xs">Same trade and area, closest in age, licenses and estimated size.</p>
+          </Section>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -454,9 +513,16 @@ function NoteForm({ companyId, onError }: { companyId: string; onError: (m: stri
 }
 
 /** Notes, public-record changes and runs in one list, newest first. */
-function Timeline({ data, me, onDelete }: { data: CompanyData; me?: Me; onDelete: (id: string) => void }) {
+function Timeline({ data, me, onError, onDelete }: { data: CompanyData; me?: Me; onError: (m: string) => void; onDelete: (id: string) => void }) {
   const items = [
     ...data.notes.map((n) => ({ key: n.id, at: n.created_at, note: n, title: n.name || n.email, body: n.body as React.ReactNode })),
+    ...data.outreach.map((o) => ({
+      key: o.id,
+      at: o.sent_at,
+      note: null,
+      title: `${o.channel === "email" ? "Email" : "Letter"} to ${o.to_name ?? "the owner"}`,
+      body: <OutreachItem companyId={data.company.id} item={o} onError={onError} />,
+    })),
     ...data.events.map((e) => ({ key: e.id, at: e.detected_at, note: null, title: describeEvent(e.kind, e.data), body: "State license records" as React.ReactNode })),
     ...data.runs.map((r) => ({
       key: r.run_id,
